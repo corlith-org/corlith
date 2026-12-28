@@ -1,11 +1,13 @@
 //! The shared props of every page (docs/PAGES.md): `site`, `auth`, `menu`, passed
 //! through the `page.props` filter. (`errors` and `old` are added by the HTTP layer.)
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use axum::http::request::Parts;
 use corlith_auth::Principal;
 use corlith_core::Result;
-use corlith_http::SharedProps;
+use corlith_http::{Props, SharedProps};
 use serde_json::{Map, Value, json};
 
 use crate::boxed::Boxed;
@@ -35,7 +37,7 @@ pub const OWNED_KEYS: [&str; 8] = [
 /// that some pages omit (`Error` has no `layout`): a `page.props` handler supplying one would
 /// fill it in on those pages — navigation on the error pages, markup where a page sends
 /// none (tenth review A17). Handlers may add other keys only.
-pub const PAGE_CONTRACT_KEYS: [&str; 8] = [
+pub const PAGE_CONTRACT_KEYS: [&str; 9] = [
     "layout",
     "formatted",
     "teasers",
@@ -44,6 +46,7 @@ pub const PAGE_CONTRACT_KEYS: [&str; 8] = [
     "markup",
     "display",
     "displays",
+    "page_styles",
 ];
 
 /// The `auth` shared prop for `principal`. `permissions` is empty for admins.
@@ -115,6 +118,18 @@ impl SharedProps for KernelSharedProps {
 
     fn owned_keys(&self) -> &'static [&'static str] {
         &OWNED_KEYS
+    }
+
+    /// `page_styles`, the sheets of the designs a public page shows, from everything it shows.
+    fn derived(&self, component: &str, props: &Props) -> Map<String, Value> {
+        // Never on a page that takes credentials: no design may restyle its form.
+        let styled = corlith_theme::PageKind::of_component(component)
+            .is_some_and(corlith_theme::PageKind::design_styles);
+        styled
+            .then(|| crate::design::serve::page_styles_of(|key| props.get(key)))
+            .flatten()
+            .map(|styles| Map::from_iter([("page_styles".to_owned(), styles)]))
+            .unwrap_or_default()
     }
 
     /// Decided by who is asked, not by what the page lists: every page says in `auth` and `menu`
@@ -274,8 +289,15 @@ impl KernelSharedProps {
             // The administration's: its menu is in groups, and leads to the plugins' pages too. Read
             // from what runs at this moment, for this person; no plugin is asked, and handlers do
             // not see it.
-            let pages = self.ctx.plugins.manager().main_pages();
-            let menu = self.ctx.menu.grouped(&principal, pages);
+            let manager = self.ctx.plugins.manager();
+            let pages = manager.main_pages();
+            // Not waited for: while a plugin is being installed or changed, every id is shown.
+            let installed = tokio::time::timeout(Duration::ZERO, manager.ever_installed());
+            let installed = installed.await.ok();
+            let menu = self
+                .ctx
+                .menu
+                .grouped_beside(&principal, pages, installed.as_ref());
             props.insert("menu".to_owned(), json!(menu));
         }
         Ok(props)

@@ -409,3 +409,90 @@ async fn account_mail_arrives_through_the_queue(db: Db) {
     assert!(!subject.contains("token"));
     assert_eq!(addresses(&message["To"]), ["carol@example.com"]);
 }
+
+/// A server on a port of its own that says `greeting`, then answers each command with 250 but the
+/// ones in `answers` (by how the command begins; an empty answer closes the connection). Gives the
+/// port and, one connection at a time, the commands it got.
+async fn scripted(
+    greeting: &'static str,
+    answers: &'static [(&'static str, &'static str)],
+) -> (u16, tokio::sync::mpsc::UnboundedReceiver<Vec<String>>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let port = listener.local_addr().expect("bound").port();
+    let (told, got) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let mut stream = BufReader::new(stream);
+            let mut commands = Vec::new();
+            let _ = stream.write_all(greeting.as_bytes()).await;
+            let mut line = String::new();
+            let mut message = false;
+            while let Ok(1..) = stream.read_line(&mut line).await {
+                let command = std::mem::take(&mut line).trim_end().to_owned();
+                if message && command != "." {
+                    continue;
+                }
+                message = command == "DATA";
+                let own = answers
+                    .iter()
+                    .find(|(begins, _)| command.starts_with(begins));
+                let answer = own.map_or("250 ok\r\n", |(_, answer)| answer);
+                commands.push(command);
+                if answer.is_empty() || stream.write_all(answer.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+            let _ = told.send(commands);
+        }
+    });
+    (port, got)
+}
+
+fn plain(port: u16) -> SmtpTransport {
+    transport(&MailSettings {
+        port: Some(port),
+        username: None,
+        password: None,
+        tls: TlsMode::None,
+        ca_file: None,
+        timeout_secs: 5,
+        ..settings()
+    })
+}
+
+/// What a failure says about the message: only one that leaves it certainly unsent may be tried
+/// as often as one likes (eighty-second review BW10).
+#[tokio::test]
+async fn a_failure_says_whether_the_message_may_have_been_taken() {
+    const READY: &str = "220 ready\r\n";
+    let failed = async |port| plain(port).send(&message("cut")).await.expect_err("fails");
+
+    // The connection ends where the server had the whole message.
+    let (port, _got) = scripted(READY, &[("DATA", "354 go on\r\n"), (".", "")]).await;
+    assert_eq!(failed(port).await.kind, FailureKind::CutOff);
+    // It refuses for now, before the message and after it.
+    let (port, _got) = scripted(READY, &[("MAIL", "451 later\r\n")]).await;
+    assert_eq!(failed(port).await.kind, FailureKind::Transient);
+    // It says nothing at all.
+    let (port, _got) = scripted("", &[]).await;
+    assert_eq!(failed(port).await.kind, FailureKind::CutOff);
+    let silent = plain(port).reach().await.expect_err("fails");
+    assert_eq!(silent.kind, FailureKind::Transient);
+    // Nobody is there.
+    let gone = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let port = gone.local_addr().expect("bound").port();
+    drop(gone);
+    assert_eq!(failed(port).await.kind, FailureKind::Transient);
+
+    // Asking whether a server is there gives it no message.
+    let (port, mut got) = scripted(READY, &[("QUIT", "221 bye\r\n")]).await;
+    plain(port).reach().await.expect("there");
+    let commands = got.recv().await.expect("one connection");
+    assert!(commands.iter().all(|command| !command.starts_with("MAIL")));
+    assert!(
+        commands.iter().any(|command| command == "NOOP"),
+        "{commands:?}"
+    );
+}

@@ -448,30 +448,14 @@ describe("Auth/Register", () => {
     expect(screen.queryByLabelText(/Password/)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/Username/)).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: /Email/ })).toHaveAccessibleDescription("is not a valid email address");
-    expect(screen.getByRole("checkbox", { name: "Email me product updates and security updates" })).not.toBeChecked();
+    // Anybody can type this address; whoever reads its mail is asked, on the link's page.
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     await userEvent.type(screen.getByRole("textbox", { name: /Email/ }), "alice@example.com");
     await userEvent.click(screen.getByRole("button", { name: "Send the link" }));
     const sent = visit(visits);
-    expect(sent).toMatchObject({
-      url: "/register",
-      method: "post",
-      data: { email: "alice@example.com", updates_opt_in: false },
-    });
-    expect(sent.data).not.toHaveProperty("username");
+    expect(sent).toMatchObject({ url: "/register", method: "post" });
+    expect(sent.data).toEqual({ email: "alice@example.com", to: null });
     expect(screen.getByRole("link", { name: "Back to log in" })).toHaveAttribute("href", "/login");
-  });
-
-  it("posts the updates choice when the visitor ticks the box", async () => {
-    const visits = spyVisits();
-    renderPage(Register, {});
-    await userEvent.type(screen.getByRole("textbox", { name: /Email/ }), "alice@example.com");
-    await userEvent.click(screen.getByRole("checkbox", { name: "Email me product updates and security updates" }));
-    await userEvent.click(screen.getByRole("button", { name: "Send the link" }));
-    expect(visit(visits)).toMatchObject({
-      url: "/register",
-      method: "post",
-      data: { email: "alice@example.com", updates_opt_in: true },
-    });
   });
 
   it("posts the page to go on to with the address", async () => {
@@ -534,10 +518,23 @@ describe("Auth/Verify and Auth/ResetPassword", () => {
     expect(sent).toMatchObject({
       url: "/verify",
       method: "post",
-      data: { token: TOKEN, username: "alice", password: "correct horse battery staple", password_confirmation: "correct horse battery staple" },
+      data: { token: TOKEN, username: "alice", password: "correct horse battery staple", password_confirmation: "correct horse battery staple", updates_opt_in: false },
     });
     sent.options.onError?.({});
     await vi_waitForEmpty(screen.getByLabelText(/^New password/));
+  });
+
+  it("asks for update emails only when the link's holder ticks the box", async () => {
+    const visits = spyVisits();
+    renderPage(Verify, { token: TOKEN });
+    const box = screen.getByRole("checkbox", { name: "Email me product updates and security updates" });
+    expect(box).not.toBeChecked();
+    await userEvent.type(screen.getByRole("textbox", { name: /Username/ }), "alice");
+    await userEvent.type(screen.getByLabelText(/^New password/), "correct horse battery staple");
+    await userEvent.type(screen.getByLabelText(/^Repeat the password/), "correct horse battery staple");
+    await userEvent.click(box);
+    await userEvent.click(screen.getByRole("button", { name: "Confirm and set password" }));
+    expect(visit(visits)).toMatchObject({ url: "/verify", data: { updates_opt_in: true } });
   });
 
   it("removes the token from the address bar, through the router", async () => {
@@ -550,8 +547,9 @@ describe("Auth/Verify and Auth/ResetPassword", () => {
     window.history.replaceState(window.history.state, "", "/");
     expect(document.title).toBe("Choose a new password");
     expect(screen.getByRole("button", { name: "Change password" })).toBeInTheDocument();
-    // A reset asks for no username.
+    // A reset asks for no username, and not about update emails.
     expect(screen.queryByRole("textbox", { name: /Username/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
   });
 
   it("shows the one message for any unusable token, with a way to ask again", () => {

@@ -635,7 +635,12 @@ async fn a_copy_has_no_personal_data_and_its_stand_ins_stay_there(db: Db) {
     world.article("contact", "Write to ada@example.org").await;
     world.ok(&["preview", "create", "spring"]).await;
     let there = world.at("spring", &["user", "list"]).await;
-    assert!(!there.contains("ada"), "{there}");
+    // Whole words: an id may have `ada` in it.
+    assert!(
+        !there.split_whitespace().any(|word| word == "ada"),
+        "{there}"
+    );
+    assert!(!there.contains("ada@"), "{there}");
     let shown = world
         .at("spring", &["content", "show", "article", "key:contact"])
         .await;

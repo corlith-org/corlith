@@ -1,4 +1,4 @@
-import { chromium } from "@playwright/test";
+import { chromium, type Page } from "@playwright/test";
 import { enableFairs, hasFairs } from "./fairs";
 import { createSubtype, expect, login, submit, test, unique } from "./support";
 
@@ -41,6 +41,26 @@ test.describe("server-rendered pages in this engine", () => {
   });
 
   test("no public page reports a hydration error", async ({ page }) => {
+    await drawnOnce(page);
+  });
+
+  // The same whatever the engine: a browser whose language data writes every date otherwise.
+  test("a browser with other language data draws no page twice", async ({ page }) => {
+    await page.addInitScript(() => {
+      const format = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, "format");
+      Object.defineProperty(Intl.DateTimeFormat.prototype, "format", {
+        configurable: true,
+        get(this: Intl.DateTimeFormat) {
+          const written = format?.get?.call(this) as (date?: number | Date) => string;
+          return (date?: number | Date) => `${written(date)} (here)`;
+        },
+      });
+    });
+    await drawnOnce(page);
+    expect(await page.evaluate(() => new Intl.DateTimeFormat("en").format(0))).toContain("(here)");
+  });
+
+  async function drawnOnce(page: Page): Promise<void> {
     const errors: string[] = [];
     // React's production build names its errors by number: 418, 423 and 425 are mismatches.
     const isMismatch = (text: string) => /hydrat|React error #4(18|2[1-5])/i.test(text);
@@ -61,5 +81,5 @@ test.describe("server-rendered pages in this engine", () => {
     await page.goto(paths[2] ?? "/");
     await expect(page.locator("time").first()).not.toHaveText(/UTC$/);
     expect(errors).toEqual([]);
-  });
+  }
 });

@@ -1318,12 +1318,13 @@ Two settings control how people get accounts. They are set by whoever runs the s
 `[accounts]`; see the [self-hosting guide](self-hosting.md#accounts).
 
 - **Sign-up** (`accounts.registration`) is **closed** by default. When it is `open`, the login
-  page has a **Create an account** link. A visitor enters an email address, and may tick a box
-  to receive product updates and security updates (off unless they tick it). They are mailed
-  a link. On the page it opens they choose a username and a password. Nobody can claim an
-  address they cannot read mail for. The answer to the sign-up form is the same whether or not
-  the address already has an account. The choice is stored on the new account. Those update
-  emails are not sent yet.
+  page has a **Create an account** link. A visitor enters an email address and is mailed a link.
+  On the page it opens they choose a username and a password, and may tick a box to receive
+  product updates and security updates (off unless they tick it). Nobody can claim an address
+  they cannot read mail for, or ask for update emails to it. The answer to the sign-up form is
+  the same whether or not the address already has an account. The choice about update emails is
+  stored with its time, and each account can change it at
+  [its own address page](#your-own-email-address). Those emails are not sent yet.
 - **Password reset** (`accounts.password_reset`) is **on** by default. A **Forgot your
   password?** link asks for an email address and mails a link to choose a new password.
   Resetting a password ends every session of the account, and the owner is mailed a notice that
@@ -1354,6 +1355,9 @@ administration.
   **Confirm the address**: until then the old address stays in use. Afterwards the old address gets a
   mail that says it was changed, you stay signed in where you are and are signed out everywhere else,
   and your API tokens end.
+
+- **Update emails.** Tick or clear **Email me product updates and security updates**, and press **Save**.
+  To ask for them, your address must be confirmed. Those emails are not sent yet.
 
 Open the link while you are signed in to the account that asked for it. It works once, for 24 hours. It
 ends sooner when you ask for another one, or when your password, address, status or roles change.

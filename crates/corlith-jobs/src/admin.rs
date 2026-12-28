@@ -601,7 +601,9 @@ impl Jobs {
     }
 
     /// Delete finished jobs older than `retention` allows, succeeded jobs of types that keep
-    /// them for less ([`Job::SUCCEEDED_RETENTION`](crate::Job)) sooner, and the oldest
+    /// them for less ([`Job::SUCCEEDED_RETENTION`](crate::Job)) sooner, with the cancelled ones of
+    /// those types whose payload is erased, so that nobody can have them tried again (requests of
+    /// visitors that were dropped are as many as those carried out), and the oldest
     /// succeeded jobs of any type beyond [`Retention::max_succeeded_per_type`]. Safe to run
     /// from every instance.
     pub async fn prune(&self, retention: &Retention) -> Result<u64> {
@@ -612,8 +614,16 @@ impl Jobs {
                 job_type: Some(job_type),
                 ..Scope::ALL
             };
+            let before = clock::before(now, keep);
             total += self
-                .delete_finished(JobState::Succeeded, clock::before(now, keep), scope)
+                .delete_finished(JobState::Succeeded, before, scope)
+                .await?;
+            let erased = Scope {
+                erased: true,
+                ..scope
+            };
+            total += self
+                .delete_finished(JobState::Cancelled, before, erased)
                 .await?;
         }
         for (state, keep) in [
@@ -697,6 +707,9 @@ impl Jobs {
             if let Some(job_type) = scope.job_type {
                 select.and_where(Expr::col("job_type").eq(job_type));
             }
+            if scope.erased {
+                select.and_where(Expr::col("payload").is_null());
+            }
             let ids: Vec<(Uuid,)> = self.db().fetch_all(&select).await?;
             let found = ids.len() as u64;
             if found == 0 {
@@ -736,6 +749,8 @@ impl Jobs {
 struct Scope<'a> {
     queue: Option<&'a str>,
     job_type: Option<&'a str>,
+    /// Only those whose payload is erased.
+    erased: bool,
     /// At most this many.
     limit: Option<u64>,
 }
@@ -744,6 +759,7 @@ impl Scope<'_> {
     const ALL: Self = Self {
         queue: None,
         job_type: None,
+        erased: false,
         limit: None,
     };
 }

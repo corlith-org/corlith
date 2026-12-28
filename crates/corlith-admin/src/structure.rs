@@ -6,7 +6,7 @@ use axum::response::Response;
 use corlith_core::{Identifier, msg};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
-use corlith_kernel::{AppContext, Input, Principal, subtype_rename};
+use corlith_kernel::{AppContext, Input, LargeInput, Principal, subtype_rename};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -97,7 +97,7 @@ pub async fn create(
     Path(kind): Path<String>,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     admin(&principal, STRUCTURE_ADMINISTER)?;
     let input: SubtypeView = input.parse()?;
@@ -148,7 +148,7 @@ pub async fn update(
     Path((kind, name)): Path<(String, String)>,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     admin(&principal, STRUCTURE_ADMINISTER)?;
     let input: SubtypeView = input.parse()?;

@@ -286,6 +286,14 @@ impl Props {
         self
     }
 
+    /// The value of prop `key`, when it was given as one (not computed when asked for).
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        match self.entries.get(key).map(|prop| &prop.source) {
+            Some(Source::Value(value)) => Some(value),
+            _ => None,
+        }
+    }
+
     pub fn contains(&self, key: &str) -> bool {
         self.entries.contains_key(key)
     }

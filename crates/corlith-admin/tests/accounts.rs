@@ -282,7 +282,7 @@ async fn sign_up_verify_and_log_in(db: Db) {
             .updates_opt_in(pending.id)
             .await
             .expect("reads the choice"),
-        "a register payload without updates_opt_in stores the default, off"
+        "nobody has asked for update emails yet"
     );
     let attempt = post(
         &mut client,
@@ -441,50 +441,42 @@ async fn sign_up_verify_and_log_in(db: Db) {
     );
 }
 
+/// Update emails are asked for on the page the link leads to, whatever anybody sends with the
+/// address before (eighty-third review BX3).
 #[corlith_db::test]
-async fn register_stores_the_updates_choice_from_the_payload(db: Db) {
+async fn the_links_holder_asks_for_update_emails_and_nobody_before(db: Db) {
     let (app, sent) = app_with_mail(db, Registration::Open, json!({})).await;
     let ctx = app.context();
     let mut client = visitor(&app).await;
+    for (name, said, wanted) in [
+        ("optin", Some(true), true),
+        ("optout", Some(false), false),
+        ("silent", None, false),
+    ] {
+        let email = format!("{name}@example.com");
+        // What the form sent when it had the box, ticked: ignored.
+        let form = json!({ "email": email, "updates_opt_in": true });
+        let response = post(&mut client, "/register", form).await;
+        assert_redirect(&response, 302, "/login");
+        deliver(ctx).await;
+        let account = ctx.users.find_by_email(&email).await;
+        let account = account.expect("reads").expect("exists").id;
+        let stored = ctx.users.updates_choice(account).await.expect("reads");
+        assert_eq!(stored, (false, None), "{name}: before the link is used");
 
-    let response = post(
-        &mut client,
-        "/register",
-        json!({ "email": "optin@example.com", "updates_opt_in": true }),
-    )
-    .await;
-    assert_redirect(&response, 302, "/login");
-    deliver(ctx).await;
-    assert_eq!(sent.sent().len(), 1);
-    let pending = ctx
-        .users
-        .find_by_email("optin@example.com")
-        .await
-        .expect("reads")
-        .expect("exists");
-    assert!(
-        ctx.users
-            .updates_opt_in(pending.id)
-            .await
-            .expect("reads the choice"),
-        "the register payload stores an asked-for opt-in"
-    );
-
-    let again = post(
-        &mut client,
-        "/register",
-        json!({ "email": "optin@example.com", "updates_opt_in": false }),
-    )
-    .await;
-    assert_redirect(&again, 302, "/login");
-    deliver(ctx).await;
-    assert!(
-        ctx.users
-            .updates_opt_in(pending.id)
-            .await
-            .expect("reads the choice"),
-        "a later register request does not change the stored choice"
-    );
+        let mail = sent.last_to(&email).expect("a confirmation");
+        let mut chosen = json!({
+            "token": token_in(&mail, "/verify"), "username": name,
+            "password": NEW_PASSWORD, "password_confirmation": NEW_PASSWORD,
+        });
+        if let Some(said) = said {
+            chosen["updates_opt_in"] = json!(said);
+        }
+        let response = post(&mut client, "/verify", chosen).await;
+        assert_redirect(&response, 302, "/login");
+        let (stored, since) = ctx.users.updates_choice(account).await.expect("reads");
+        assert_eq!((stored, since.is_some()), (wanted, wanted), "{name}");
+    }
 }
 
 #[corlith_db::test]

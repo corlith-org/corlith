@@ -11,7 +11,9 @@
 //!   address to theirs. The step-up was at the asking, and the link ends with the credentials it
 //!   was given by. The old address stays in force until then and is told afterwards.
 
-use corlith_auth::{AddressAsk, AddressConfirmed, AwaitedAddress, RequestOutcome, User};
+use corlith_auth::{
+    AddressAsk, AddressConfirmed, AwaitedAddress, RequestOutcome, Requested, Standing, User,
+};
 use corlith_core::{Error, Result, msg};
 use corlith_http::session::Session;
 use serde_json::json;
@@ -40,6 +42,19 @@ async fn own(ctx: &AppContext, actor: &Actor) -> Result<User> {
 pub async fn awaited(ctx: &AppContext, actor: &Actor) -> Result<Option<AwaitedAddress>> {
     let user = own(ctx, actor).await?;
     ctx.users.awaited_address(user.id).await
+}
+
+/// Store whether the account of `actor` wants update emails. To want them, its address must be
+/// confirmed: nobody asks for mail to an address that may be a stranger's (eighty-third review BX3).
+pub async fn choose_updates(ctx: &AppContext, actor: &Actor, wanted: bool) -> Result<()> {
+    let user = own(ctx, actor).await?;
+    if wanted && ctx.users.email_verified_at(user.id).await?.is_none() {
+        return Err(Error::invalid(
+            "updates_opt_in",
+            msg!("kernel-address-unconfirmed-updates"),
+        ));
+    }
+    ctx.users.choose_updates(user.id, wanted).await
 }
 
 /// Send a link to the address the account of `actor` has, which is not confirmed. No step-up:
@@ -82,16 +97,20 @@ pub async fn ask_to_change(
 }
 
 /// Issue the link of a queued request, from the mail worker's job: audited as
-/// `user.address_link`, without the address.
-pub(crate) async fn start(governance: &Governance, ask: AddressAsk) -> Result<RequestOutcome> {
+/// `user.address_link`, without the address. `earlier` as in [`super::start_registration`].
+pub(crate) async fn start(
+    governance: &Governance,
+    ask: AddressAsk,
+    earlier: Option<&Standing>,
+) -> Result<Requested> {
     let lock = governance.lock().await?;
     let requested = lock
         .users
-        .start_address_confirmation(&lock.witness(), ask)
+        .start_address_confirmation(&lock.witness(), ask, earlier)
         .await?;
-    record_request(governance, &lock, requested.effect).await?;
+    record_request(governance, &lock, &requested, earlier).await?;
     lock.release().await?;
-    Ok(requested.outcome)
+    Ok(requested)
 }
 
 /// Use the link `token` up for `actor`, whose browser's session `session` is. Audited as

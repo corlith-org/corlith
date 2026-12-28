@@ -21,6 +21,10 @@
 //!   Whoever reads the address has asked for nothing, so the limit protects them first; until the
 //!   link is used nothing tells the site which of the accounts is theirs. The old address stays in
 //!   force meanwhile, and the audit log names the accounts that asked (`user.address_link`).
+//! * **An ask that waits** because its message could not be delivered is run again as every request
+//!   is (see `account.rs`). It ends when the account changed, and when the link it left is not the
+//!   one the account waits for any more: another address was asked for since, or somebody had the
+//!   one that waited erased.
 //! * **Who comes first.** An address is nobody's until a link to it is used. Of two accounts that
 //!   ask for one, the first to use its link has it, and the other's link then says what every
 //!   unusable link says. An unconfirmed sign-up holds no address against somebody who proved it:
@@ -35,8 +39,8 @@ use corlith_db::{Timestamp, Tx};
 use uuid::Uuid;
 
 use crate::account::{
-    Bound, RequestEffect, RequestOutcome, Requested, consume, deliver, expiry, found_token,
-    invalid_token, token_throttled,
+    Bound, RequestEffect, RequestOutcome, Requested, Standing, consume, deliver, expiry,
+    found_token, invalid_token, token_throttled,
 };
 use crate::db::is_unique;
 use crate::notify::AccountNotice;
@@ -91,35 +95,43 @@ impl UserService {
     /// good for [`SelfServiceConfig::verification_ttl`](crate::SelfServiceConfig::verification_ttl)
     /// and replacing any earlier one. Nothing happens for an account that is not active, or whose
     /// credentials changed since it asked. How often it is done is limited (see the module
-    /// documentation).
+    /// documentation). With `earlier`, the request was counted already and is run again.
     pub async fn start_address_confirmation(
         &self,
         gate: &crate::Authorized,
         ask: AddressAsk,
+        earlier: Option<&Standing>,
     ) -> Result<Requested> {
         gate.admitted_by(self.mint.as_ref())?;
         let notifier = self.notifier()?;
         let address = ask.address.trim();
         validate_email(address).into_result()?;
-        let nothing = |outcome| Requested {
-            outcome,
-            effect: RequestEffect::Nothing,
-            pruned: 0,
+        let gone = || match earlier {
+            Some(_) => Requested::ended(),
+            None => Requested::nothing(RequestOutcome::Accepted),
         };
         let account = match self.get(ask.account).await {
             Ok(account) => account,
-            Err(Error::NotFound(_)) => return Ok(nothing(RequestOutcome::Accepted)),
+            Err(Error::NotFound(_)) => return Ok(gone()),
             Err(error) => return Err(error),
         };
         if !account.is_active() || self.credential_epoch(account.id).await? != ask.credential_epoch
         {
-            return Ok(nothing(RequestOutcome::Accepted));
+            return Ok(gone());
         }
         let now = Utc::now();
-        let limits = self.address_limits(&account, address);
-        if let Some(retry_after) = throttle::admit_under_all(&self.db, &limits, now).await? {
-            tracing::warn!(account = %account.id, "a request to confirm an address was throttled");
-            return Ok(nothing(RequestOutcome::Throttled { retry_after }));
+        if earlier.is_some() {
+            if !self.waits_for(account.id, address).await? {
+                return Ok(gone());
+            }
+        } else {
+            let limits = self.address_limits(&account, address);
+            if let Some(retry_after) = throttle::admit_under_all(&self.db, &limits, now).await? {
+                tracing::warn!(account = %account.id, "a request to confirm an address was throttled");
+                return Ok(Requested::nothing(RequestOutcome::Throttled {
+                    retry_after,
+                }));
+            }
         }
         let owner: Option<(Uuid, String, String)> = self
             .db
@@ -166,7 +178,43 @@ impl UserService {
                 purpose: TokenPurpose::ConfirmAddress,
             },
             pruned: 0,
+            standing: Some(Standing {
+                account: account.id,
+                credential_epoch: ask.credential_epoch,
+            }),
         })
+    }
+
+    /// Whether a request of an account for `address` that was counted as `earlier` would be carried
+    /// out if it were run again ([`start_address_confirmation`](Self::start_address_confirmation)):
+    /// the account is active, its credentials are the same, and it asked for no other address since.
+    /// A read.
+    pub async fn address_stands(&self, address: &str, earlier: &Standing) -> Result<bool> {
+        let account = match self.get(earlier.account).await {
+            Ok(account) => account,
+            Err(Error::NotFound(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        Ok(account.is_active()
+            && self.credential_epoch(account.id).await? == earlier.credential_epoch
+            && self.waits_for(account.id, address.trim()).await?)
+    }
+
+    /// Whether `address` is the one account `id` has a link for, over or not.
+    async fn waits_for(&self, id: Uuid, address: &str) -> Result<bool> {
+        let found: Option<(Uuid,)> = self
+            .db
+            .fetch_optional(
+                &Query::select()
+                    .column("id")
+                    .from("user_tokens")
+                    .and_where(Expr::col("user_id").eq(id))
+                    .and_where(Expr::col("purpose").eq(TokenPurpose::ConfirmAddress.as_str()))
+                    .and_where(Expr::col("address_folded").eq(fold(address)))
+                    .to_owned(),
+            )
+            .await?;
+        Ok(found.is_some())
     }
 
     /// The limits a request of `account` for `address` counts against, and the keys it counts by.

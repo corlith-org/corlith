@@ -34,8 +34,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use corlith_auth::{
-    AccountNotice, AccountNotifier, AddressAsk, RequestOutcome, SealingKey, SelfServiceConfig,
-    SignUp, User, UserService,
+    AccountNotice, AccountNotifier, AddressAsk, RequestOutcome, Requested, SealingKey,
+    SelfServiceConfig, SignUp, Standing, User, UserService,
 };
 use corlith_core::settings::{Registration, Settings};
 use corlith_core::{Error, Message, Result, Text};
@@ -270,6 +270,8 @@ pub(crate) struct MailWiring {
 /// site still offers them (a request queued before the setting changed is dropped).
 struct GateFlows {
     governance: crate::governance::Governance,
+    /// For reads.
+    users: UserService,
     registration: bool,
     password_reset: bool,
     addresses: bool,
@@ -278,28 +280,45 @@ struct GateFlows {
 
 #[async_trait]
 impl AccountFlows for GateFlows {
-    async fn request_password_reset(&self, email: &str) -> Result<RequestOutcome> {
+    async fn request_password_reset(
+        &self,
+        email: &str,
+        earlier: Option<&Standing>,
+    ) -> Result<Requested> {
         if !self.password_reset {
             tracing::info!("a queued password-reset request was dropped: resets are off");
-            return Ok(RequestOutcome::Accepted);
+            return Ok(Requested::nothing(RequestOutcome::Accepted));
         }
-        crate::governance::start_password_reset(&self.governance, email).await
+        crate::governance::start_password_reset(&self.governance, email, earlier).await
     }
 
-    async fn request_registration(&self, sign_up: SignUp) -> Result<RequestOutcome> {
+    async fn request_registration(
+        &self,
+        sign_up: SignUp,
+        earlier: Option<&Standing>,
+    ) -> Result<Requested> {
         if !self.registration {
             tracing::info!("a queued sign-up request was dropped: sign-up is closed");
-            return Ok(RequestOutcome::Accepted);
+            return Ok(Requested::nothing(RequestOutcome::Accepted));
         }
-        crate::governance::start_registration(&self.governance, sign_up).await
+        crate::governance::start_registration(&self.governance, sign_up, earlier).await
     }
 
-    async fn request_address(&self, ask: AddressAsk) -> Result<RequestOutcome> {
+    async fn request_address(
+        &self,
+        ask: AddressAsk,
+        earlier: Option<&Standing>,
+    ) -> Result<Requested> {
         if !self.addresses {
             tracing::info!("a queued request to confirm an address was dropped: no mail is sent");
-            return Ok(RequestOutcome::Accepted);
+            return Ok(Requested::nothing(RequestOutcome::Accepted));
         }
-        crate::governance::address::start(&self.governance, ask).await
+        crate::governance::address::start(&self.governance, ask, earlier).await
+    }
+
+    /// What is turned off since is dropped by the flow, so it stands as long as its account does.
+    async fn stands(&self, kind: &corlith_mail::RequestKind, earlier: &Standing) -> Result<bool> {
+        corlith_mail::request_stands(&self.users, kind, earlier).await
     }
 
     /// Under a key derived from the one of listing continuations, which an operator may replace
@@ -370,6 +389,7 @@ impl MailService {
         let password_reset = configured && settings.accounts.password_reset;
         let flows = Arc::new(GateFlows {
             governance: wiring.governance,
+            users: wiring.users.clone(),
             registration,
             password_reset,
             addresses: configured,

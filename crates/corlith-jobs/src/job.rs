@@ -11,7 +11,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use corlith_core::{Error, Result};
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
-use corlith_db::{Db, Timestamp, Tx, insert_ignore};
+use corlith_db::sqlx::types::Json;
+use corlith_db::{Db, Timestamp, Tx, insert_ignore, is_transient, unique_violation};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -24,6 +25,13 @@ use crate::schema::{KEY_MAX, PRODUCER_MAX, QUEUE_MAX, TYPE_MAX};
 
 /// The queue a job goes to unless its type or [`NewJob::queue`] says otherwise.
 pub const DEFAULT_QUEUE: &str = "default";
+
+/// How often a job asks for a unique key that others take in the same moment
+/// ([`JobContext::take_unique_key`]), the first pause between two tries (doubling), and when it
+/// comes back if none got it the key.
+const TAKE_TRIES: u32 = 5;
+const TAKE_PAUSE: Duration = Duration::from_millis(10);
+const TAKE_LATER: Duration = Duration::from_secs(1);
 
 /// A kind of background work: a serde payload with a stable type name.
 ///
@@ -91,6 +99,10 @@ pub enum JobError {
     Defer(Duration),
     /// A failure retrying cannot fix: the job goes straight to `dead`.
     Permanent(String),
+    /// There is nothing to do after all, and nothing failed that anybody should look into (the
+    /// request was one too many, or what it was for is gone): the job ends `cancelled`, with this
+    /// reason as its last error. It counts as no failed attempt.
+    Dropped(String),
 }
 
 impl JobError {
@@ -106,9 +118,10 @@ impl JobError {
 impl fmt::Display for JobError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Retry(message) | Self::RetryAfter { message, .. } | Self::Permanent(message) => {
-                f.write_str(message)
-            }
+            Self::Retry(message)
+            | Self::RetryAfter { message, .. }
+            | Self::Permanent(message)
+            | Self::Dropped(message) => f.write_str(message),
             Self::Defer(after) => write!(f, "deferred for {}ms", after.as_millis()),
         }
     }
@@ -688,6 +701,34 @@ pub enum EffectClaim {
     AlreadyClaimed,
 }
 
+/// What [`JobContext::clear_abandoned_effect`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbandonedEffect {
+    /// No earlier attempt left the effect claimed.
+    None,
+    /// One did, and so lately that what it had begun may still be under way: look again then.
+    Settling(Duration),
+    /// One did. Its claim is gone, and the payload given is the job's.
+    Cleared,
+}
+
+/// Another job that holds a unique key ([`JobContext::key_holder`]).
+#[derive(Clone)]
+pub struct KeyHolder {
+    pub running: bool,
+    /// Its payload: it is of the type of the job that asks.
+    pub payload: Value,
+}
+
+/// Never shows the payload.
+impl fmt::Debug for KeyHolder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyHolder")
+            .field("running", &self.running)
+            .finish_non_exhaustive()
+    }
+}
+
 impl JobContext {
     /// The job's id: the same on every attempt.
     pub fn id(&self) -> Uuid {
@@ -773,6 +814,94 @@ impl JobContext {
         Ok(())
     }
 
+    /// Take away the claim of `name` that an attempt which is gone left behind, and keep `payload`
+    /// ([`keep`](Self::keep)) with it, both or neither: so what a later attempt makes of the claim
+    /// (one more try whose outcome nobody knows, say) is written down exactly once. This attempt
+    /// has the lease, so the one that claimed has lost it; `settled` is how long after its claim
+    /// what it had begun can still go on, should it not know that yet. A claim younger than that is
+    /// left alone.
+    ///
+    /// Errors: a [`JobError::Retry`] when the lease is no longer held or the database failed.
+    pub async fn clear_abandoned_effect(
+        &self,
+        name: &str,
+        settled: Duration,
+        payload: &impl Serialize,
+    ) -> Result<AbandonedEffect, JobError> {
+        check_effect(name)?;
+        let Some(effects) = &self.effects else {
+            return Ok(AbandonedEffect::None);
+        };
+        let mut tx = effects.db.begin_write().await?;
+        let now = self.time.now_in(&mut tx).await?;
+        self.check_lease(&mut tx, now).await?;
+        let left: Option<(Timestamp,)> = tx
+            .fetch_optional(
+                &Query::select()
+                    .column("created_at")
+                    .from(EFFECTS_TABLE)
+                    .and_where(Expr::col("job_id").eq(self.id))
+                    .and_where(Expr::col("name").eq(name))
+                    .and_where(Expr::col("claimed_by").ne(self.token))
+                    .to_owned(),
+            )
+            .await?;
+        let Some((claimed_at,)) = left else {
+            return Ok(AbandonedEffect::None);
+        };
+        let age = (now - claimed_at.as_datetime())
+            .to_std()
+            .unwrap_or_default();
+        if age < settled {
+            return Ok(AbandonedEffect::Settling(settled - age));
+        }
+        tx.execute(
+            &Query::delete()
+                .from_table(EFFECTS_TABLE)
+                .and_where(Expr::col("job_id").eq(self.id))
+                .and_where(Expr::col("name").eq(name))
+                .to_owned(),
+        )
+        .await?;
+        self.keep_in(&mut tx, payload).await?;
+        tx.commit().await?;
+        Ok(AbandonedEffect::Cleared)
+    }
+
+    /// Keep `payload` as this job's from now on: what a later attempt has to know of this one
+    /// (that a request was counted, say). It must read as the job's type does, and is as visible as
+    /// the payload was: never a secret that is not to be stored. Only the attempt holding the lease
+    /// can.
+    ///
+    /// Errors: a [`JobError::Retry`] when the lease is no longer held or the database failed.
+    pub async fn keep(&self, payload: &impl Serialize) -> Result<(), JobError> {
+        let Some(effects) = &self.effects else {
+            return Ok(());
+        };
+        let mut tx = effects.db.begin_write().await?;
+        let now = self.time.now_in(&mut tx).await?;
+        self.check_lease(&mut tx, now).await?;
+        self.keep_in(&mut tx, payload).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// [`keep`](Self::keep), in a transaction that found the lease held.
+    async fn keep_in(&self, tx: &mut Tx, payload: &impl Serialize) -> Result<(), JobError> {
+        let payload = serde_json::to_value(payload).map_err(Error::internal)?;
+        let bytes = serde_json::to_vec(&payload).map_err(Error::internal)?.len();
+        tx.execute(
+            &Query::update()
+                .table(crate::queue::TABLE)
+                .value("payload", payload)
+                .value("payload_bytes", i64::try_from(bytes).unwrap_or(i64::MAX))
+                .and_where(Expr::col("id").eq(self.id))
+                .to_owned(),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Give up this job's [`NewJob::unique_key`] while it runs: from now on, enqueueing a job
     /// with the same key makes a new one (which waits to run) instead of returning this one.
     /// For a job that reads what it works on only after it starts, so a change made while it
@@ -796,6 +925,120 @@ impl JobContext {
         )
         .await?;
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// The unfinished job of this one's type, other than this one, that holds `key` as its
+    /// [`NewJob::unique_key`] by `producer`. (Its payload is as visible to this job as its own.)
+    pub async fn key_holder(
+        &self,
+        producer: &Producer,
+        key: &str,
+    ) -> Result<Option<KeyHolder>, JobError> {
+        let Some(effects) = &self.effects else {
+            return Ok(None);
+        };
+        let stored = UniqueKey::Producer(key.to_owned()).stored(producer, &self.job_type);
+        let found: Option<(String, Option<Json<Value>>)> = effects
+            .db
+            .fetch_optional(
+                &Query::select()
+                    .columns(["state", "payload"])
+                    .from(crate::queue::TABLE)
+                    .and_where(Expr::col("unique_key").eq(stored))
+                    .and_where(Expr::col("id").ne(self.id))
+                    .to_owned(),
+            )
+            .await?;
+        Ok(found.map(|(state, payload)| KeyHolder {
+            running: state == JobState::Running.as_str(),
+            payload: payload.map_or(Value::Null, |json| json.0),
+        }))
+    }
+
+    /// Hold `key` instead of the unique key this job has, taking it from whichever job of this type
+    /// holds it. `false`, and nothing is changed, when a job took this one's key in the same way
+    /// before: that job stands in this one's place. Only the attempt holding the lease can.
+    ///
+    /// Two jobs may reach for one key at the same moment, and the database lets one of them have
+    /// it. The other asks again, a few times at most.
+    ///
+    /// Errors: a [`JobError::Defer`] when others were first every time, which says nothing about
+    /// the job and must not cost it an attempt; a [`JobError::Retry`] when the lease is no longer
+    /// held or the database failed.
+    pub async fn take_unique_key(&self, producer: &Producer, key: &str) -> Result<bool, JobError> {
+        let Some(effects) = &self.effects else {
+            return Ok(true);
+        };
+        let stored = UniqueKey::Producer(key.to_owned()).stored(producer, &self.job_type);
+        let mut pause = TAKE_PAUSE;
+        for _ in 0..TAKE_TRIES {
+            match self.try_take(&effects.db, &stored).await? {
+                Some(taken) => return Ok(taken),
+                None => tokio::time::sleep(pause).await,
+            }
+            pause *= 2;
+        }
+        Err(JobError::Defer(TAKE_LATER))
+    }
+
+    /// [`take_unique_key`](Self::take_unique_key), once. `None`, and nothing is changed: another
+    /// job took the key in the same moment.
+    async fn try_take(&self, db: &Db, stored: &str) -> Result<Option<bool>, JobError> {
+        let mut tx = db.begin_write().await?;
+        let now = self.time.now_in(&mut tx).await?;
+        self.check_lease(&mut tx, now).await?;
+        let (held,): (Option<String>,) = tx
+            .fetch_one(
+                &Query::select()
+                    .column("unique_key")
+                    .from(crate::queue::TABLE)
+                    .and_where(Expr::col("id").eq(self.id))
+                    .to_owned(),
+            )
+            .await?;
+        let Some(held) = held else {
+            return Ok(Some(false));
+        };
+        if held == stored {
+            return Ok(Some(true));
+        }
+        // Looked up first: an update that finds nothing locks the gap where the key would be, and two
+        // jobs doing that at once give each other up.
+        let holder: Option<(Uuid,)> = tx
+            .fetch_optional(
+                &Query::select()
+                    .column("id")
+                    .from(crate::queue::TABLE)
+                    .and_where(Expr::col("unique_key").eq(stored))
+                    .to_owned(),
+            )
+            .await?;
+        let taken = self.hand_over(&mut tx, holder.map(|(id,)| id), stored);
+        match taken.await {
+            Ok(()) => {}
+            Err(error) if unique_violation(&error).is_some() || is_transient(&error) => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        tx.commit().await?;
+        Ok(Some(true))
+    }
+
+    /// Take the key `stored` from the job `holder`, if one has it, and give it to this one.
+    async fn hand_over(&self, tx: &mut Tx, holder: Option<Uuid>, stored: &str) -> Result<()> {
+        let keep = |id: Uuid, key: Option<&str>| {
+            Query::update()
+                .table(crate::queue::TABLE)
+                .value("unique_key", key.map(str::to_owned))
+                .and_where(Expr::col("id").eq(id))
+                .to_owned()
+        };
+        if let Some(holder) = holder {
+            tx.execute(&keep(holder, None)).await?;
+        }
+        tx.execute(&keep(self.id, Some(stored))).await?;
         Ok(())
     }
 

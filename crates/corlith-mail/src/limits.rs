@@ -229,6 +229,34 @@ pub(crate) async fn charge_detailed(
     Ok(None)
 }
 
+/// Give back what [`charge`] took from `buckets` at `charged`, for what was counted did not
+/// happen. A window that is over since is left as it is.
+pub(crate) async fn refund(
+    tx: &mut Tx,
+    mut buckets: Vec<Bucket>,
+    charged: DateTime<Utc>,
+) -> Result<()> {
+    // The order of `charge_detailed`.
+    buckets.sort_by(|a, b| a.name.cmp(&b.name));
+    buckets.dedup_by(|a, b| a.name == b.name);
+    for bucket in buckets {
+        let start = Timestamp::saturating(window_start(charged, bucket.window));
+        tx.execute(
+            &Query::update()
+                .table(RATES)
+                .value("sent", Expr::col("sent").sub(bucket.cost))
+                .and_where(Expr::col("bucket").eq(bucket.name))
+                .and_where(Expr::col("window_start").eq(start))
+                // Always so today: what is given back was taken from this very window, once. It
+                // stays so that no later mistake gives a window more than its limit.
+                .and_where(Expr::col("sent").gte(bucket.cost))
+                .to_owned(),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};

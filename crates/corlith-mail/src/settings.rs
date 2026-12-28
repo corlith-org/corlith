@@ -87,7 +87,7 @@ impl Default for MailSettings {
             tls: TlsMode::StartTls,
             allow_plaintext: false,
             ca_file: None,
-            timeout_secs: 60,
+            timeout_secs: crate::transport::DEFAULT_PATIENCE.as_secs(),
             from: "Corlith <no-reply@localhost.localdomain>".to_owned(),
             reply_to: None,
             per_recipient_per_hour: 20,

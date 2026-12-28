@@ -402,10 +402,12 @@ impl Module for AdminModule {
             .get(corlith_kernel::mail::ADDRESS_PATH, address::page)
             .post(corlith_kernel::mail::ADDRESS_PATH, address::change)
             .post(address::LINK_AGAIN, address::send_link)
+            .post(address::UPDATES, address::updates)
             .get(corlith_kernel::mail::ADDRESS_LINK_PATH, address::link_page)
             .post(corlith_kernel::mail::ADDRESS_LINK_PATH, address::use_link)
             .no_store(corlith_kernel::mail::ADDRESS_PATH)
             .no_store(address::LINK_AGAIN)
+            .no_store(address::UPDATES)
             .no_store(corlith_kernel::mail::ADDRESS_LINK_PATH)
             // Account cards: public pages (only for public cards), the card form of one's
             // own account and of others', and the site's card settings.

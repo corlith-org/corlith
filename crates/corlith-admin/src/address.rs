@@ -26,6 +26,8 @@ use crate::support::{Params, done};
 
 /// Where a link to the address in use is sent again.
 pub const LINK_AGAIN: &str = "/account/address/link";
+/// Where the account says whether it wants update emails.
+pub const UPDATES: &str = "/account/address/updates";
 
 /// What asking to change the address answers: the same whoever has it.
 pub fn change_requested() -> Text {
@@ -33,6 +35,14 @@ pub fn change_requested() -> Text {
 }
 pub fn link_requested() -> Text {
     msg!("admin-address-link-requested").into()
+}
+
+pub fn updates_saved(wanted: bool) -> Text {
+    if wanted {
+        msg!("admin-address-updates-on").into()
+    } else {
+        msg!("admin-address-updates-off").into()
+    }
 }
 
 fn enabled(ctx: &AppContext) -> Result<(), HttpError> {
@@ -60,7 +70,9 @@ pub async fn page(
     enabled(&ctx)?;
     let user = principal.user.as_ref().ok_or(Error::Unauthenticated)?;
     let waiting = governance::address::awaited(&ctx, &principal.actor()).await?;
+    let (wanted, since) = ctx.users.updates_choice(user.id).await?;
     let props = Props::new()
+        .value("updates", json!({ "wanted": wanted, "since": since }))
         .value("email", &user.email)
         .value(
             "confirmed",
@@ -122,6 +134,28 @@ pub async fn send_link(
     principal.user_id().ok_or(Error::Unauthenticated)?;
     let outcome = governance::address::ask_to_confirm(&ctx, &principal.actor()).await?;
     asked(&inertia, &session, outcome, link_requested()).await
+}
+
+/// `{ updates_opt_in }`.
+#[derive(Debug, Deserialize)]
+pub struct UpdatesInput {
+    #[serde(default)]
+    updates_opt_in: bool,
+}
+
+pub async fn updates(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    inertia: Inertia,
+    session: Session,
+    input: Input,
+) -> Result<Response, HttpError> {
+    enabled(&ctx)?;
+    principal.user_id().ok_or(Error::Unauthenticated)?;
+    let wanted = input.parse::<UpdatesInput>()?.updates_opt_in;
+    governance::address::choose_updates(&ctx, &principal.actor(), wanted).await?;
+    let answer = done(&inertia, &session, updates_saved(wanted), ADDRESS_PATH).await?;
+    Ok(token_page(answer))
 }
 
 async fn asked(

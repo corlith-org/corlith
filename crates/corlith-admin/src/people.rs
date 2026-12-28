@@ -12,7 +12,7 @@ use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::cards;
 use corlith_kernel::governance::{self, UserChange, assignable, grant_refusal};
-use corlith_kernel::{AppContext, Input, Principal};
+use corlith_kernel::{AppContext, Input, LargeInput, Principal};
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
@@ -279,7 +279,7 @@ pub async fn save_permissions(
     principal: Principal,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     admin(&principal, ROLE_ADMINISTER)?;
     let input: GrantsInput = input.parse()?;

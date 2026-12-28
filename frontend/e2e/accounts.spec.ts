@@ -85,7 +85,7 @@ test.describe("account self-service", () => {
     await expect(page).toHaveURL(/\/register$/);
     // Only the address is asked for here: the username is chosen on the link's page.
     await expect(page.getByLabel("Username")).toHaveCount(0);
-    await expect(page.getByRole("checkbox", { name: "Email me product updates and security updates" })).not.toBeChecked();
+    await expect(page.getByRole("checkbox")).toHaveCount(0);
     await page.getByLabel("Email", { exact: true }).fill(email);
     await page.getByRole("button", { name: "Send the link" }).click();
     await expect(page).toHaveURL(/\/login$/);
@@ -104,6 +104,9 @@ test.describe("account self-service", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Choose your username and password" })).toBeVisible();
     // The token is taken out of the address bar.
     await expect(page).toHaveURL(`${BASE_URL}/verify`);
+
+    // Whoever holds the link is asked about update emails, and nothing is ticked for them.
+    await expect(page.getByRole("checkbox", { name: "Email me product updates and security updates" })).not.toBeChecked();
 
     // A username someone holds is refused here, to the link's holder only.
     await page.getByLabel("Username", { exact: true }).fill(ADMIN_USER);
@@ -264,6 +267,15 @@ test.describe("account self-service", () => {
       await expect(page.locator(".flash__message")).toBeVisible();
       return flash(page);
     };
+    // Update emails: not asked for at the sign-up, asked for here, and withdrawn.
+    const updates = page.getByRole("checkbox", { name: "Email me product updates and security updates" });
+    for (const wanted of [true, false]) {
+      await expect(updates).toBeChecked({ checked: !wanted });
+      await updates.press("Space");
+      await page.getByRole("button", { name: "Save" }).press("Enter");
+      await expect(page.locator(".flash__message")).toContainText(wanted ? "We will email you" : "We will not email you");
+      await page.goto("/account/address");
+    }
     const answer = await asks(next);
     expect(answer).toContain("If that address can be used, we have sent a message to it");
     const { text } = await mailTo(request, next);

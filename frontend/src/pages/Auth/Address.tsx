@@ -2,13 +2,13 @@ import { Link } from "@inertiajs/react";
 import type { SubmitEvent } from "react";
 import { Button } from "../../components/Button";
 import { Badge, Notice, Time } from "../../components/display";
-import { Field } from "../../components/Field";
+import { CheckboxField, Field } from "../../components/Field";
 import { TextInput } from "../../components/inputs";
 import { PageHeader } from "../../components/PageHeader";
 import { useAppForm } from "../../hooks/useAppForm";
 import { useT } from "../../hooks/useMessages";
-import { ACCOUNT_ADDRESS_LINK_URL, ACCOUNT_ADDRESS_URL, ACCOUNT_URL } from "../../lib/routes";
-import type { AddressPageProps, AddressPayload } from "../../types/contract";
+import { ACCOUNT_ADDRESS_LINK_URL, ACCOUNT_ADDRESS_UPDATES_URL, ACCOUNT_ADDRESS_URL, ACCOUNT_URL } from "../../lib/routes";
+import type { AddressPageProps, AddressPayload, UpdatesPayload } from "../../types/contract";
 
 /** Send the link to the address the account has again. */
 function ConfirmForm({ email }: { email: string }) {
@@ -37,11 +37,49 @@ function ConfirmForm({ email }: { email: string }) {
   );
 }
 
+/** Ask for update emails or no longer; to ask for them, the address must be confirmed. */
+function UpdatesForm({ updates, confirmed }: Pick<AddressPageProps, "updates" | "confirmed">) {
+  const t = useT();
+  const form = useAppForm<UpdatesPayload>({ updates_opt_in: updates.wanted });
+  const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    form.submit("post", ACCOUNT_ADDRESS_UPDATES_URL);
+  };
+  const blocked = !confirmed && !updates.wanted;
+  return (
+    <form className="form" aria-label={t("auth-address-updates-heading")} onSubmit={onSubmit}>
+      <h2>{t("auth-address-updates-heading")}</h2>
+      <CheckboxField
+        id="updates_opt_in"
+        label={t("auth-updates")}
+        description={blocked ? t("auth-address-updates-unconfirmed") : undefined}
+        checked={form.data.updates_opt_in}
+        errors={form.error("updates_opt_in")}
+        disabled={blocked}
+        onCheckedChange={(checked) => {
+          form.set("updates_opt_in", checked);
+        }}
+      />
+      {updates.since !== null && (
+        <p>
+          {t("auth-address-updates-since")} <Time value={updates.since} />
+        </p>
+      )}
+      <div className="form__actions">
+        <Button type="submit" variant="secondary" disabled={form.processing || blocked}>
+          {t("auth-address-updates-submit")}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 /**
- * The signed-in account's address: confirming it, and changing it by a link sent to the new one.
+ * The signed-in account's address: confirming it, and changing it by a link sent to the new one;
+ * and whether update emails go there.
  * The answer and what waits are the same whether or not another account has the new address.
  */
-export default function Address({ email, confirmed, waiting, second_step }: AddressPageProps) {
+export default function Address({ email, confirmed, waiting, second_step, updates }: AddressPageProps) {
   const t = useT();
   const form = useAppForm<Required<AddressPayload>>({ email: "", password: "", otp: "" });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -123,6 +161,7 @@ export default function Address({ email, confirmed, waiting, second_step }: Addr
           </Button>
         </div>
       </form>
+      <UpdatesForm updates={updates} confirmed={confirmed} />
       <p className="auth__links">
         <Link href={ACCOUNT_URL}>{t("site-account-title")}</Link>
       </p>

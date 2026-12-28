@@ -28,6 +28,8 @@ admin-address-throttled = Vous avez fait beaucoup de demandes : attendez environ
 } avant d’en faire une autre.
 admin-address-confirmed = Votre adresse est confirmée.
 admin-address-changed = Votre adresse est modifiée et confirmée. Vous avez été déconnecté partout ailleurs, et vos jetons d’API ont pris fin.
+admin-address-updates-on = Nous vous enverrons les mises à jour du produit et les mises à jour de sécurité.
+admin-address-updates-off = Nous ne vous enverrons pas les mises à jour du produit ni les mises à jour de sécurité.
 admin-login-failed = Ces identifiants ne correspondent pas à nos enregistrements.
 admin-login-throttled-seconds = Trop de tentatives. Réessayez dans { $count ->
     [one] { $count } seconde

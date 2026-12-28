@@ -12,7 +12,7 @@ const TOKEN = "0190b1c2-3d4e-7f50-8a6b-7c8d9e0f1a2b.0123456789abcdef";
 const RULES = { rules: { region: { enabled: false }, "color-contrast": { enabled: false } } };
 
 function props(overrides: Partial<AddressPageProps> = {}): AddressPageProps {
-  return { email: "ann@example.com", confirmed: true, waiting: null, second_step: false, ...overrides };
+  return { email: "ann@example.com", confirmed: true, waiting: null, second_step: false, updates: { wanted: false, since: null }, ...overrides };
 }
 
 describe("Auth/Address", () => {
@@ -57,6 +57,35 @@ describe("Auth/Address", () => {
     await userEvent.click(screen.getByRole("button", { name: "Send me the link" }));
     expect(visit(visits)).toMatchObject({ url: "/account/address/link", method: "post" });
     expect((await axe.run(container, RULES)).violations).toEqual([]);
+  });
+
+  it("asks for update emails, and withdraws that", async () => {
+    const visits = spyVisits();
+    const { unmount } = renderPage(Address, props());
+    const box = { name: "Email me product updates and security updates" };
+    expect(screen.getByRole("checkbox", box)).not.toBeChecked();
+    expect(screen.queryByText(/You asked for them on/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("checkbox", box));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const sent = visit(visits);
+    expect(sent).toMatchObject({ url: "/account/address/updates", method: "post", data: { updates_opt_in: true } });
+    unmount();
+
+    // It can be withdrawn whatever became of the address.
+    visits.mockClear();
+    renderPage(Address, props({ confirmed: false, updates: { wanted: true, since: "2026-03-01T10:00:00Z" } }));
+    expect(screen.getByText(/You asked for them on/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("checkbox", box));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(visit(visits)).toMatchObject({ data: { updates_opt_in: false } });
+  });
+
+  it("does not ask for update emails to an address that is not confirmed", () => {
+    renderPage(Address, props({ confirmed: false }));
+    const box = screen.getByRole("checkbox", { name: "Email me product updates and security updates" });
+    expect(box).toBeDisabled();
+    expect(box).toHaveAccessibleDescription("Confirm your address first.");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 });
 

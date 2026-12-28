@@ -1176,8 +1176,8 @@ pub(crate) const SURFACES: &[Surface] = &[
         calls: &[
             ("themes/placements.rs", "&key"),
             ("themes/placements.rs", "document(PLACEMENTS_DOCUMENT)"),
-            ("shared.rs", "pieces(&self.ctx, &page)"),
-            ("themes/placements.rs", "pieces(ctx, &context)"),
+            ("shared.rs", "pieces(&self.ctx, &principal, &page)"),
+            ("themes/placements.rs", "pieces(ctx, principal, &context)"),
         ],
         read: |env| Box::pin(env.shown("/", "/layout/zones")),
         inputs: &[

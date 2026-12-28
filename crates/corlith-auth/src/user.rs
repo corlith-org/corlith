@@ -941,21 +941,45 @@ impl UserService {
         Ok(at.map(|at| at.as_datetime()))
     }
 
-    /// Whether the account asked, at sign-up, for product and security update emails.
-    /// Default off. Nothing sends those messages yet.
+    /// Whether the account wants emails about updates of the product and its security. Default
+    /// off. Nothing sends those messages yet; whatever does must ask too that the address is
+    /// confirmed, for an administrator may have changed it since.
     pub async fn updates_opt_in(&self, id: Uuid) -> Result<bool> {
-        let (opt_in,): (bool,) = self
+        Ok(self.updates_choice(id).await?.0)
+    }
+
+    /// [`updates_opt_in`](Self::updates_opt_in), and since when: `None` when it wants none, and for a
+    /// choice that an earlier version stored without its time.
+    pub async fn updates_choice(&self, id: Uuid) -> Result<(bool, Option<DateTime<Utc>>)> {
+        let (opt_in, at): (bool, Option<Timestamp>) = self
             .db
             .fetch_optional(
                 &Query::select()
-                    .column("updates_opt_in")
+                    .columns(["updates_opt_in", "updates_opt_in_at"])
                     .from("users")
                     .and_where(Expr::col("id").eq(id))
                     .to_owned(),
             )
             .await?
             .ok_or_else(|| Error::not_found("user"))?;
-        Ok(opt_in)
+        Ok((opt_in, at.map(|at| at.as_datetime())))
+    }
+
+    /// Store what the account itself says about update emails: that it wants them, as of now, or
+    /// that it does not. Saying the same again changes nothing. It gives no authority, so it does
+    /// not go through the gate; whoever calls it asks that it is the account that speaks.
+    pub async fn choose_updates(&self, id: Uuid, wanted: bool) -> Result<()> {
+        self.db
+            .execute(
+                &Query::update()
+                    .table("users")
+                    .values(updates_choice(wanted, Timestamp::now()))
+                    .and_where(Expr::col("id").eq(id))
+                    .and_where(Expr::col("updates_opt_in").eq(!wanted))
+                    .to_owned(),
+            )
+            .await
+            .map(drop)
     }
 
     pub async fn delete(&self, gate: &crate::Authorized, id: Uuid) -> Result<()> {
@@ -1394,6 +1418,14 @@ pub(crate) async fn fetch_user(tx: &mut Tx, id: Uuid) -> Result<User> {
         .await?
         .ok_or_else(|| Error::not_found("user"))?;
     User::try_from(row)
+}
+
+/// What is stored of a choice about update emails, made at `now`.
+pub(crate) fn updates_choice(wanted: bool, now: Timestamp) -> [(&'static str, Expr); 2] {
+    [
+        ("updates_opt_in", Expr::val(wanted)),
+        ("updates_opt_in_at", Expr::val(wanted.then_some(now))),
+    ]
 }
 
 /// Store a new password hash: bumps the credential epoch (ending sessions) and voids

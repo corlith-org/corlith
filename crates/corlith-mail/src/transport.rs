@@ -20,6 +20,9 @@ pub enum FailureKind {
     /// The server refused the message for good (5xx reply: unknown recipient, failed
     /// authentication, policy): do not retry.
     Permanent,
+    /// The server fell silent or the connection broke with the message under way: it may have
+    /// taken it. A retry can help, and can make it two messages.
+    CutOff,
 }
 
 /// A failed send.
@@ -33,6 +36,13 @@ impl SendError {
     pub fn transient(message: impl fmt::Display) -> Self {
         Self {
             kind: FailureKind::Transient,
+            message: message.to_string(),
+        }
+    }
+
+    pub fn cut_off(message: impl fmt::Display) -> Self {
+        Self {
+            kind: FailureKind::CutOff,
             message: message.to_string(),
         }
     }
@@ -55,7 +65,23 @@ impl fmt::Display for SendError {
 #[async_trait]
 pub trait Transport: Send + Sync + fmt::Debug {
     async fn send(&self, email: &Email) -> std::result::Result<(), SendError>;
+
+    /// Whether the server answers and lets the site in, without a message. Asked before a message
+    /// is tried again where it matters that a failure proves nothing was sent. A transport that
+    /// cannot tell says yes.
+    async fn reach(&self) -> std::result::Result<(), SendError> {
+        Ok(())
+    }
+
+    /// The longest that [`send`](Self::send) or [`reach`](Self::reach) may take, each: the mailer
+    /// gives up then.
+    fn patience(&self) -> Duration {
+        DEFAULT_PATIENCE
+    }
 }
+
+/// [`Transport::patience`] of a transport that says nothing of it, and of the settings.
+pub(crate) const DEFAULT_PATIENCE: Duration = Duration::from_secs(60);
 
 /// SMTP over `lettre` with rustls (the platform's certificate verifier, plus an optional
 /// extra root from [`MailSettings::ca_file`]). TLS is required unless the settings
@@ -131,13 +157,50 @@ impl Transport for SmtpTransport {
         match tokio::time::timeout(self.deadline, self.inner.send(message)).await {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(error)) if error.is_permanent() => Err(SendError::permanent(error)),
-            Ok(Err(error)) => Err(SendError::transient(error)),
-            Err(_) => Err(SendError::transient(format!(
+            Ok(Err(error)) if surely_not_sent(&error) => Err(SendError::transient(error)),
+            Ok(Err(error)) => Err(SendError::cut_off(error)),
+            Err(_) => Err(SendError::cut_off(format!(
                 "the SMTP server did not complete the send within {}s",
                 self.deadline.as_secs()
             ))),
         }
     }
+
+    fn patience(&self) -> Duration {
+        self.deadline
+    }
+
+    /// Connects, signs in and leaves again.
+    async fn reach(&self) -> std::result::Result<(), SendError> {
+        match tokio::time::timeout(self.deadline, self.inner.test_connection()).await {
+            Ok(Ok(true)) => Ok(()),
+            Ok(Ok(false)) => Err(SendError::transient("the SMTP server is not ready")),
+            Ok(Err(error)) if error.is_permanent() => Err(SendError::permanent(error)),
+            Ok(Err(error)) => Err(SendError::transient(error)),
+            Err(_) => Err(SendError::transient(format!(
+                "the SMTP server did not answer within {}s",
+                self.deadline.as_secs()
+            ))),
+        }
+    }
+}
+
+/// Whether a send that ended with `error` certainly left no message with the server: it said so
+/// (4xx), or the site was not connected yet.
+fn surely_not_sent(error: &lettre::transport::smtp::Error) -> bool {
+    if error.is_transient() || error.is_tls() || error.is_client() {
+        return true;
+    }
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>()
+            && io.kind() == std::io::ErrorKind::ConnectionRefused
+        {
+            return true;
+        }
+        source = cause.source();
+    }
+    false
 }
 
 /// For development: logs that a message would have been sent. Never logs bodies; the

@@ -37,7 +37,7 @@ use corlith_kernel::design::starters::{self, DESIGN_STARTERS};
 use corlith_kernel::design::survey::{piece_key, survey};
 use corlith_kernel::design::{self, Edited};
 use corlith_kernel::editorial::working::{self, Draft, Subject, WorkingCopy};
-use corlith_kernel::{AppContext, Input, Operation, Principal};
+use corlith_kernel::{AppContext, Input, LargeInput, Operation, Principal};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -443,7 +443,7 @@ pub async fn save_draft(
     State(ctx): State<AppContext>,
     principal: Principal,
     Path((kind, id)): Path<(String, String)>,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Json<Value>, HttpError> {
     let sent: Sent = input.parse()?;
     let designed = Designed::load(&ctx, &principal, &kind, &id, &sent.field).await?;
@@ -540,7 +540,7 @@ pub async fn publish(
     State(ctx): State<AppContext>,
     principal: Principal,
     Path((kind, id)): Path<(String, String)>,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Json<Value>, HttpError> {
     let sent: Published = input.parse()?;
     let designed = Designed::load(&ctx, &principal, &kind, &id, &sent.field).await?;
@@ -686,7 +686,7 @@ pub async fn render(
     State(ctx): State<AppContext>,
     principal: Principal,
     Path((kind, id)): Path<(String, String)>,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Json<Value>, HttpError> {
     let sent: SentParts = input.parse()?;
     let designed = Designed::load(&ctx, &principal, &kind, &id, &sent.field).await?;
@@ -722,7 +722,7 @@ struct SentStyles {
 pub async fn save_site_styles(
     State(ctx): State<AppContext>,
     principal: Principal,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Json<Value>, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     principal.require(DESIGN_SITE_ADMINISTER)?;

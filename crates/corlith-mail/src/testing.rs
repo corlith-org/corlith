@@ -2,6 +2,7 @@
 //! told to fail. Never use it in production.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -16,6 +17,8 @@ use crate::transport::{SendError, Transport};
 pub struct MemoryTransport {
     sent: Arc<Mutex<Vec<Email>>>,
     failures: Arc<Mutex<VecDeque<SendError>>>,
+    unreachable: Arc<AtomicBool>,
+    tried: Arc<AtomicU32>,
 }
 
 impl MemoryTransport {
@@ -52,11 +55,37 @@ impl MemoryTransport {
             .unwrap_or_else(PoisonError::into_inner)
             .push_back(error);
     }
+
+    /// Whether the server cannot be reached from now on.
+    pub fn set_unreachable(&self, unreachable: bool) {
+        self.unreachable.store(unreachable, Ordering::SeqCst);
+    }
+
+    /// How often a message was given to it, taken or not.
+    pub fn tried(&self) -> u32 {
+        self.tried.load(Ordering::SeqCst)
+    }
+
+    /// Forget the failures that are still to come.
+    pub fn recover(&self) {
+        self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
 }
 
 #[async_trait]
 impl Transport for MemoryTransport {
+    async fn reach(&self) -> Result<(), SendError> {
+        if self.unreachable.load(Ordering::SeqCst) {
+            return Err(SendError::transient("the server cannot be reached"));
+        }
+        Ok(())
+    }
+
     async fn send(&self, email: &Email) -> Result<(), SendError> {
+        self.tried.fetch_add(1, Ordering::SeqCst);
         if let Some(error) = self
             .failures
             .lock()
@@ -93,31 +122,39 @@ impl crate::AccountFlows for UngatedFlows {
     async fn request_password_reset(
         &self,
         email: &str,
-    ) -> corlith_core::Result<corlith_auth::RequestOutcome> {
+        earlier: Option<&corlith_auth::Standing>,
+    ) -> corlith_core::Result<corlith_auth::Requested> {
         self.0
-            .start_password_reset(&corlith_auth::testing::authorized(), email, None)
+            .start_password_reset(&corlith_auth::testing::authorized(), email, None, earlier)
             .await
-            .map(|requested| requested.outcome)
     }
 
     async fn request_registration(
         &self,
         sign_up: corlith_auth::SignUp,
-    ) -> corlith_core::Result<corlith_auth::RequestOutcome> {
+        earlier: Option<&corlith_auth::Standing>,
+    ) -> corlith_core::Result<corlith_auth::Requested> {
         self.0
-            .start_registration(&corlith_auth::testing::authorized(), sign_up, None)
+            .start_registration(&corlith_auth::testing::authorized(), sign_up, None, earlier)
             .await
-            .map(|requested| requested.outcome)
     }
 
     async fn request_address(
         &self,
         ask: corlith_auth::AddressAsk,
-    ) -> corlith_core::Result<corlith_auth::RequestOutcome> {
+        earlier: Option<&corlith_auth::Standing>,
+    ) -> corlith_core::Result<corlith_auth::Requested> {
         self.0
-            .start_address_confirmation(&corlith_auth::testing::authorized(), ask)
+            .start_address_confirmation(&corlith_auth::testing::authorized(), ask, earlier)
             .await
-            .map(|requested| requested.outcome)
+    }
+
+    async fn stands(
+        &self,
+        kind: &crate::RequestKind,
+        earlier: &corlith_auth::Standing,
+    ) -> corlith_core::Result<bool> {
+        crate::request_stands(&self.0, kind, earlier).await
     }
 
     /// Under a key everybody knows: tests have no site.

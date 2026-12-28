@@ -283,6 +283,7 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("POST /account/address", OWN_ACCOUNT),
     ("POST /account/address/confirm", OWN_ACCOUNT),
     ("POST /account/address/link", OWN_ACCOUNT),
+    ("POST /account/address/updates", OWN_ACCOUNT),
     ("ANY /plugins/{id}/", PLUGIN_PAGES),
     ("ANY /plugins/{id}/{*path}", PLUGIN_PAGES),
     ("DELETE /admin/account/card", OWN_ACCOUNT),

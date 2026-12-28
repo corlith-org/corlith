@@ -43,7 +43,7 @@ use corlith_core::{Permission, msg};
 
 pub use crate::access::{AccessService, Principal};
 pub use crate::account::{
-    RequestEffect, RequestOutcome, Requested, SelfServiceConfig, SignUp, TOKEN_BUSY,
+    RequestEffect, RequestOutcome, Requested, SelfServiceConfig, SignUp, Standing, TOKEN_BUSY,
     TOKEN_THROTTLED, pending_username, token_busy, token_throttled, validate_sign_up_email,
 };
 pub use crate::address::{AddressAsk, AddressConfirmed, AwaitedAddress};

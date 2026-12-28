@@ -78,12 +78,7 @@ pub(crate) async fn respond(
     component: &str,
     page: Rendered,
 ) -> Result<Response, HttpError> {
-    // The sheets of the page's designs, gathered from the trees and zones it has by now.
-    let styles = corlith_kernel::design::serve::page_styles(&page.props);
     let mut props = Props::new();
-    if let Some(styles) = styles {
-        props = props.value("page_styles", styles);
-    }
     for (key, value) in page.props {
         props = props.value(key, value);
     }

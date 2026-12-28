@@ -11,7 +11,7 @@ use corlith_entity::Entity;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::language::translation;
-use corlith_kernel::{AppContext, Input, Operation, Principal, Target};
+use corlith_kernel::{AppContext, LargeInput, Operation, Principal, Target};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -216,7 +216,7 @@ pub async fn create(
     Path((kind, id, code)): Path<(String, String, String)>,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     let original = target(&ctx, &principal, &kind, &id, &code).await?;
     let paths = crate::content_paths::check(&ctx, &principal, &kind, &input).await?;

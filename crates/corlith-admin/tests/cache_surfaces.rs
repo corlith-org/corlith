@@ -58,16 +58,19 @@ mod table;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_auth::{User, UserStatus};
 use corlith_db::Db;
 use corlith_entity::{Entity, FieldDefinition, RevisionMeta, Subtype};
-use corlith_http::testing::TestClient;
+use corlith_http::testing::{TestClient, TestResponse, inertia_get};
 use corlith_kernel::cards::{self, Audience, CardSettings, Pages};
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::language::translation;
@@ -509,6 +512,18 @@ async fn cached_read(env: &Env, surface: &Surface, sync: Sync, what: &str) -> St
     panic!("{what}: a read is never served from its cache ({bin}, {prefix}): {last:?}");
 }
 
+/// The page at `path` for `visitor`, each time from another address: a round reads the search page
+/// more often than one address may search in a minute, the more so the longer the index takes.
+async fn from_anywhere(visitor: &mut TestClient, path: &str) -> TestResponse {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let address = Ipv4Addr::from(0x0a00_0000 + NEXT.fetch_add(1, Ordering::Relaxed));
+    let request = inertia_get(path, visitor.version())
+        .extension(ConnectInfo(SocketAddr::from((address, 4000))))
+        .body(Body::empty())
+        .expect("a request");
+    visitor.send(request).await
+}
+
 /// The two instances and what every surface reads.
 pub(crate) struct Env {
     one: App,
@@ -724,12 +739,12 @@ impl Env {
     /// `pointer` (all of them for `""`).
     async fn shown(&self, path: &str, pointer: &str) -> String {
         let mut visitor = self.visitor.lock().await;
-        let mut response = visitor.inertia_get(path).await;
+        let mut response = from_anywhere(&mut visitor, path).await;
         let mut moved = String::new();
         if response.status.is_redirection() {
             let location = response.location().unwrap_or_default().to_owned();
             moved = format!("{} {location} ", response.status);
-            response = visitor.inertia_get(&location).await;
+            response = from_anywhere(&mut visitor, &location).await;
         }
         if response.status != StatusCode::OK {
             return format!("{moved}{} {}", response.status, response.text());
@@ -797,7 +812,7 @@ impl Env {
     async fn searchable(&self, path: &str, title: &str) {
         for _ in 0..200 {
             let mut visitor = self.visitor.lock().await;
-            let response = visitor.inertia_get(path).await;
+            let response = from_anywhere(&mut visitor, path).await;
             if response.status == StatusCode::OK
                 && response.page().props["found"].to_string().contains(title)
             {

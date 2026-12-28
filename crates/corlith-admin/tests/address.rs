@@ -127,7 +127,10 @@ async fn the_new_address_counts_once_its_link_is_used(db: Db) {
     let mut phone = sign_in(&app, "ann").await;
 
     let form = page(&mut laptop, PAGE, "Auth/Address").await;
-    assert_props(&form, &["email", "confirmed", "waiting", "second_step"]);
+    assert_props(
+        &form,
+        &["email", "confirmed", "waiting", "second_step", "updates"],
+    );
     assert_eq!(form.props["email"], json!("ann@example.com"));
     assert_eq!(form.props["confirmed"], json!(true));
     assert_eq!(form.props["waiting"], Value::Null);
@@ -628,6 +631,47 @@ async fn the_jobs_pages_show_no_key_of_a_request(db: Db) {
             "{job}"
         );
     }
+}
+
+/// An account asks for update emails and withdraws that, for itself alone, and only while its
+/// address is confirmed (eighty-third review BX3).
+#[corlith_db::test]
+async fn an_account_asks_for_update_emails_and_withdraws_that(db: Db) {
+    let (app, _) = app_with_mail(db).await;
+    let ctx = app.context();
+    let ann = user(ctx, "ann", &[]).await;
+    let bob = user(ctx, "bob", &[]).await;
+    let mut client = sign_in(&app, "ann").await;
+    let updates = corlith_admin::address::UPDATES;
+    let shown = page(&mut client, PAGE, "Auth/Address").await.props["updates"].clone();
+    assert_eq!(shown, json!({ "wanted": false, "since": null }));
+
+    let response = post(&mut client, updates, json!({ "updates_opt_in": true })).await;
+    assert_redirect(&response, 302, PAGE);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        flash_after(&mut client, &response).await,
+        [corlith_admin::address::updates_saved(true).to_string()]
+    );
+    let shown = page(&mut client, PAGE, "Auth/Address").await.props["updates"].clone();
+    assert_eq!(shown["wanted"], json!(true));
+    assert!(shown["since"].is_string(), "{shown}");
+    assert!(!ctx.users.updates_opt_in(bob.id).await.expect("reads"));
+
+    // With an address nobody confirmed it can withdraw, and not ask again.
+    administered(ctx, ann.id, "elsewhere@example.com").await;
+    let mut client = sign_in(&app, "ann").await;
+    let response = post(&mut client, updates, json!({ "updates_opt_in": false })).await;
+    assert_redirect(&response, 302, PAGE);
+    let stored = ctx.users.updates_choice(ann.id).await.expect("reads");
+    assert_eq!(stored, (false, None));
+    post(&mut client, updates, json!({ "updates_opt_in": true })).await;
+    assert!(!ctx.users.updates_opt_in(ann.id).await.expect("reads"));
+
+    // Nobody without a session.
+    let mut stranger = visitor(&app).await;
+    let response = post(&mut stranger, updates, json!({ "updates_opt_in": true })).await;
+    assert_redirect(&response, 302, "/login");
 }
 
 #[corlith_db::test]

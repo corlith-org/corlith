@@ -124,6 +124,14 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         "ask_to_confirm",
         Exempt("sends a link to the account's own address; changes no authority or credential"),
     ),
+    (
+        "kernel/governance/address.rs",
+        "choose_updates",
+        Exempt(
+            "whether the account itself, in a session, gets update emails at its confirmed address; \
+             changes no authority or credential",
+        ),
+    ),
     ("kernel/governance/address.rs", "ask_to_change", Held),
     (
         "kernel/governance/address.rs",

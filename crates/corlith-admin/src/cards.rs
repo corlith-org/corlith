@@ -23,7 +23,7 @@ use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::cards::{self, Audience, CardSettings, Consent, Pages};
 use corlith_kernel::pages::{PageRequest, Tag};
 use corlith_kernel::paths::{self, LayoutPage};
-use corlith_kernel::{AppContext, Input, Principal};
+use corlith_kernel::{AppContext, Input, LargeInput, Principal};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -298,7 +298,7 @@ async fn save(
     principal: &Principal,
     account: Uuid,
     reply: &Reply<'_>,
-    input: Input,
+    input: LargeInput,
     params: &Params,
 ) -> Result<Response, HttpError> {
     let stored = cards::card_of(ctx, account).await?;
@@ -367,7 +367,7 @@ async fn save_translation(
     principal: &Principal,
     account: Uuid,
     reply: &Reply<'_>,
-    input: Input,
+    input: LargeInput,
     card: &Entity,
     code: &str,
 ) -> Result<Response, HttpError> {
@@ -470,7 +470,7 @@ pub async fn own_save(
     Query(params): Query<Params>,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     let account = principal.user_id().ok_or(Error::Unauthenticated)?;
     // A second line: the cards module asks the same.
@@ -524,7 +524,7 @@ pub async fn person_save(
     Query(params): Query<Params>,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     // Before the id is looked at. A second line: the gate asks for `user.administer`, too
     // (`governance::run_account_action`).

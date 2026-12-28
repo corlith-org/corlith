@@ -53,6 +53,8 @@ things work; read its entry before you upgrade. Releases are made as
   before. So an account whose address an administrator changed can get password-reset links again.
 - `corlith personal export` and `erase`, and the page **Personal data**, include an address that waits to
   be confirmed.
+- Each account can ask for emails about product and security updates, and withdraw that, at
+  `/account/address`. The time it asked is stored. Those emails are not sent yet.
 - The Page Designer to try without an account: `npm run build:demo` in `frontend/` makes a folder of
   static files with the designer and a page in it. It sends nothing to a server; what a visitor makes
   stays in their browser.
@@ -95,9 +97,27 @@ things work; read its entry before you upgrade. Releases are made as
 - The last error of a background job names no mail address in any of the usual spellings, encoded ones
   among them.
 - The browser side runs on Inertia 3.12.
+- A form may send 64 KiB, and the larger ones (content, designs, lists and trees of settings) 2 MiB, those
+  only from who is signed in. More is answered on the form, with what was typed still there.
+- A sign-up, password reset or change of address that is refused for asking too often, or whose account
+  changed before the mail went out, shows as a cancelled job with the reason, not as a finished one.
+
+- Whether somebody who signs up wants emails about updates is asked on the page the mailed link opens, not
+  with the address, which anybody can type. A choice made with an address that is not confirmed yet does
+  not count.
+- One send takes at most a third of `jobs.timeout_secs`, whatever `mail.timeout_secs` says.
 
 ### Fixed
 
+- A mail whose job was stopped half way (a restart, a time limit, a server that went away) is tried again,
+  instead of the job reading as finished with nothing sent. After three sends of an account mail that may
+  have gone out, the job is dead and says so.
+- Asking for a password reset, a sign-up or a change of address again after the account changed is carried
+  out while the earlier request still waits. Both were dropped.
+- Designed parts have their styles on every public page that shows them: a term's page, a listing and an
+  error page showed them without.
+- An address that does not exist costs less: what its zones hold is prepared once for every address
+  that the same placements match, not again for each.
 - Somebody who signs up on the way to another page of the site, such as a sign-in another service asked
   for, goes on to it once the address is confirmed. The mailed link carries the page, which is only
   ever one of this site.
@@ -110,7 +130,8 @@ things work; read its entry before you upgrade. Releases are made as
 - Whoever approves that an item is taken down is told when a newer version of it is in review, which
   stays there.
 - A plugin's page stands in the administration's menu with the plugin's id beside its name, unless the
-  name says just that, so no plugin passes for another or for a page of Corlith.
+  name says just that, so no plugin passes for another or for a page of Corlith. A name that differs from the id by more than letter
+  case and spaces for underscores, or that another plugin's id could be read as, has the id beside it.
 - An item whose address has a number behind it no longer gets a redirect from that address to itself
   at each save.
 - In French, the pages of a used or expired link (sign-up, password reset, one-time sign-in) say that the
@@ -128,6 +149,9 @@ things work; read its entry before you upgrade. Releases are made as
   nothing found them any more. The keys now move with it.
 - The list of scheduled changes fits a telephone.
 - The button that opens the calendar of a date field shows that it has the keyboard's focus.
+- Whoever signs up, asks for a password reset or changes their address while the mail server is away gets
+  one mail with a link that works once it is back, if that is within three hours. Until now nothing was
+  sent after a few minutes, and each try counted against the limit of requests an hour.
 
 ## [0.2.0] - 2026-12-24
 

@@ -277,3 +277,92 @@ async fn a_turn_that_moved_since_is_left(db: Db) {
         assert_eq!(turn.as_deref(), Some(then), "{was:?} to {now}");
     }
 }
+
+/// Two claims can deadlock over the index both move their jobs in, on MariaDB at least. The one
+/// that is given up is made again, whole: nothing of the first is left (eighty-second review BW12).
+#[corlith_db::test]
+async fn a_claim_the_storage_gave_up_is_made_again(db: Db) {
+    let site = Site::new(db).await;
+    let id = site.enqueue().await;
+    let give_up = |times| {
+        let left = &site.jobs.inner.claims_given_up;
+        left.store(times, std::sync::atomic::Ordering::SeqCst);
+    };
+    give_up(2);
+    let claimed = site.claim("one").await.pop().expect("claimed after all");
+    assert_eq!((claimed.id, claimed.attempt), (id, 1));
+
+    // It is not made again for ever, and the job waits as before.
+    site.enqueue().await;
+    give_up(STORAGE_ATTEMPTS + 5);
+    let refused = site.jobs.claim("two", Some("default"), 1, LEASE).await;
+    assert!(matches!(refused, Err(Error::Storage(_))));
+    give_up(0);
+    let claimed = site.claim("two").await.pop().expect("still there");
+    assert_eq!(claimed.attempt, 1);
+}
+
+/// An attempt that finds there is nothing to do ends its job as cancelled: with the reason, which
+/// says no more than an error may, and without a failure.
+#[corlith_db::test]
+async fn a_dropped_job_is_cancelled_with_its_reason(db: Db) {
+    let site = Site::new(db).await;
+    let id = site.enqueue().await;
+    let claimed = site.claim("one").await.pop().expect("there is one");
+    let why = JobError::Dropped("ann@example.com asked too often".to_owned());
+    let outcome = site.jobs.record(&claimed, Outcome::Failed(why), None).await;
+    assert!(matches!(outcome, Outcome::Failed(JobError::Dropped(_))));
+    let info = site.jobs.get(id).await.expect("reads").expect("there");
+    assert_eq!(info.state, JobState::Cancelled);
+    let why = info.last_error.expect("a reason");
+    assert!(
+        why.contains("asked too often") && !why.contains("ann"),
+        "{why}"
+    );
+    assert_eq!(site.attempts().await, 0, "nothing failed");
+    assert_eq!(site.jobs.metrics().snapshot().dead, 0);
+}
+
+fn context(site: &Site, claimed: &Claimed) -> JobContext {
+    JobContext {
+        id: claimed.id,
+        job_type: claimed.job_type.clone(),
+        queue: claimed.queue.clone(),
+        attempt: claimed.attempt,
+        max_attempts: claimed.max_attempts,
+        cancel: watch::channel(false).1,
+        token: claimed.token,
+        effects: Some(Effects {
+            db: site.jobs.db().clone(),
+        }),
+        time: site.jobs.inner.time.clone(),
+    }
+}
+
+/// What an attempt keeps is there for the next one, and an attempt that lost its lease keeps
+/// nothing.
+#[corlith_db::test]
+async fn an_attempt_leaves_word_for_the_next(db: Db) {
+    let site = Site::new(db).await;
+    site.enqueue().await;
+    let first = site.claim("one").await.pop().expect("there is one");
+    let ctx = context(&site, &first);
+    ctx.keep(&json!({ "counted": true })).await.expect("kept");
+    site.jobs
+        .record(&first, Outcome::Failed(JobError::Defer(LEASE)), None)
+        .await;
+    site.clock.advance(LEASE * 2);
+    let next = site.claim("two").await.pop().expect("due again");
+    assert_eq!(next.payload, json!({ "counted": true }));
+    let info = site.jobs.get(next.id).await.expect("reads").expect("there");
+    assert_eq!(info.payload_bytes, 16);
+
+    let late = ctx.keep(&json!({ "counted": false })).await;
+    assert!(matches!(late, Err(JobError::Retry(_))));
+    site.jobs
+        .record(&next, Outcome::Failed(JobError::Defer(LEASE)), None)
+        .await;
+    site.clock.advance(LEASE * 2);
+    let last = site.claim("three").await.pop().expect("due again");
+    assert_eq!(last.payload, json!({ "counted": true }));
+}

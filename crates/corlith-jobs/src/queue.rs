@@ -139,6 +139,10 @@ struct Inner {
     quotas: RwLock<HashMap<String, Quota>>,
     metrics: Metrics,
     wake: Notify,
+    /// How many of the next claims the storage gives up half-way: in this crate's own tests only,
+    /// for no database deadlocks on demand.
+    #[cfg(test)]
+    claims_given_up: std::sync::atomic::AtomicU32,
 }
 
 impl fmt::Debug for Jobs {
@@ -218,6 +222,8 @@ impl JobsBuilder {
                 quotas: RwLock::default(),
                 metrics: Metrics::default(),
                 wake: Notify::new(),
+                #[cfg(test)]
+                claims_given_up: std::sync::atomic::AtomicU32::new(0),
             }),
         };
         (jobs, mint)
@@ -895,6 +901,8 @@ impl Jobs {
                 .to_owned(),
         )
         .await?;
+        #[cfg(test)]
+        self.give_up_a_claim()?;
         let rows: Vec<ClaimRow> = tx
             .fetch_all(
                 &Query::select()
@@ -955,6 +963,19 @@ impl Jobs {
             })
             .collect();
         Ok((claimed, cancelled.into_iter().map(|row| row.id).collect()))
+    }
+
+    #[cfg(test)]
+    fn give_up_a_claim(&self) -> Result<()> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let left = &self.inner.claims_given_up;
+        match left.load(SeqCst) {
+            0 => Ok(()),
+            more => {
+                left.store(more - 1, SeqCst);
+                Err(Error::storage("deadlock found"))
+            }
+        }
     }
 
     /// An update of `job` that applies only while this claim still holds it.
@@ -1343,6 +1364,15 @@ impl Jobs {
                     .give_up(job, update, None, stamp, Counter::Deferred, None, None)
                     .await;
             }
+            Outcome::Failed(JobError::Dropped(why)) => {
+                let mut update = Self::cancelled(job, stamp);
+                let why = Self::told(job, handler, why);
+                update.value("last_error", why);
+                let held = self.inner.db.execute(&update).await? > 0;
+                self.tell(job, held, Counter::Cancelled, Some(hooks::CANCELLED), None)
+                    .await;
+                return Ok(false);
+            }
             Outcome::Panicked => JobError::Retry("the handler panicked".to_owned()),
             Outcome::TimedOut => JobError::Retry(format!(
                 "the attempt timed out after {}s",
@@ -1350,11 +1380,7 @@ impl Jobs {
             )),
             Outcome::Failed(error) => error.clone(),
         };
-        let message = match handler {
-            Some(handler) => handler.redact_error(&job.payload, &error.to_string()),
-            None => error.to_string(),
-        };
-        let message = bound_error(&message, Some(&job.payload), job.sensitive);
+        let message = Self::told(job, handler, &error.to_string());
         let failed = match outcome {
             Outcome::Panicked => AttemptOutcome::Panicked,
             Outcome::TimedOut => AttemptOutcome::TimedOut,
@@ -1419,6 +1445,15 @@ impl Jobs {
                 .await
             }
         }
+    }
+
+    /// What is stored of `message`, by which the attempt of `job` ended: redacted and bounded.
+    fn told(job: &Claimed, handler: Option<&dyn ErasedHandler>, message: &str) -> String {
+        let message = match handler {
+            Some(handler) => handler.redact_error(&job.payload, message),
+            None => message.to_owned(),
+        };
+        bound_error(&message, Some(&job.payload), job.sensitive)
     }
 
     /// The end of `job` as cancelled, while this claim still holds it.

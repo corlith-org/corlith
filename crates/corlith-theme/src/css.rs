@@ -22,7 +22,10 @@
 //! * read form values: attribute selectors only on presentational attributes
 //!   (`aria-*` states, `dir`, `lang`, `role`, `hidden`, `open`, `disabled`, Corlith's
 //!   `data-zone`/`data-piece`/`data-kind`/`data-arrangement`), never `value`, `name`,
-//!   `type`, `href` or `src` — and with no remote `url()` there is nowhere to send a match;
+//!   `type`, `href` or `src` — and with no remote `url()` there is nowhere to send a match. A
+//!   field itself can be reached and styled, by its id (`#password`), its element name or its
+//!   place, and so can the states a pseudo-class tells (`:focus`, `:placeholder-shown`,
+//!   `:invalid`): that says whether something was typed, never what;
 //! * escape its scope: `html`, `body` and `:root` may only start a selector and then mean
 //!   the theme's root; `:host`, `:scope` and nesting (`&`) are refused;
 //! * override reduced motion: `!important` on animation, transition and scroll-behaviour
@@ -38,7 +41,7 @@
 use std::fmt::Write as _;
 
 /// The class of the element every theme rule is scoped to: the public pages' root while the
-/// theme's stylesheets apply (never on admin pages, never on pages that take credentials).
+/// theme's stylesheets apply, sign-in and the other account pages included (never on admin pages).
 pub const SCOPE_CLASS: &str = "corlith-themed";
 /// Largest stylesheet accepted, in bytes.
 pub const MAX_STYLESHEET_BYTES: usize = 256 * 1024;

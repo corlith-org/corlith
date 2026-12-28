@@ -137,3 +137,30 @@ async fn the_menu_leads_to_the_plugins_one_may_open_and_changes_at_once(db: Db) 
     let front = root.inertia_get("/").await.page().props["menu"].to_string();
     assert!(!front.contains("/plugins/"), "{front}");
 }
+
+/// The name of a plugin alone could be the id of another that is installed, whether that one runs or
+/// not (eighty-third review BX4): then the id stands beside it.
+#[corlith_db::test]
+async fn a_name_that_could_be_another_installed_plugins_id_has_the_id_beside_it(db: Db) {
+    let app = app_with(db, |builder| {
+        builder.settings(|settings| settings.plugins.allow_unsigned = true)
+    })
+    .await;
+    let ctx = app.context();
+    admin(ctx).await;
+    let mut root = login(&app, "root").await;
+    install(ctx, "web_polls", "Web polls", "").await;
+    assert_eq!(
+        plugins_in(&menu(&mut root).await),
+        [("Web polls", "/plugins/web_polls/")]
+    );
+    install(ctx, "webpolls", "Questions", "").await;
+    let operator = Actor::testing_operator();
+    plugins::disable(ctx, &operator, None, &name("webpolls"), None)
+        .await
+        .expect("stopped");
+    assert_eq!(
+        plugins_in(&menu(&mut root).await),
+        [("Web polls (web_polls)", "/plugins/web_polls/")]
+    );
+}

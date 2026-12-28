@@ -21,7 +21,7 @@ auth-forgot-description = Saisissez l’adresse e-mail de votre compte et nous v
 
 ## Sign up.
 auth-register-description = Nous enverrons un lien pour confirmer votre adresse ; vous y choisirez votre nom d’utilisateur et votre mot de passe.
-auth-register-updates = Envoyez-moi les mises à jour du produit et les mises à jour de sécurité
+auth-updates = Envoyez-moi les mises à jour du produit et les mises à jour de sécurité
 
 ## The page a mailed link leads to.
 auth-reset-title = Choisir un nouveau mot de passe
@@ -52,6 +52,10 @@ auth-address-change-heading = Changer d’adresse
 auth-address-change-description = Nous enverrons un lien à la nouvelle adresse. L’adresse actuelle reste en usage jusqu’à l’ouverture de ce lien. Vous serez alors déconnecté partout ailleurs et vos jetons d’API prendront fin.
 auth-address-new = Nouvelle adresse e-mail
 auth-address-password-description = Confirmez que c’est vous.
+auth-address-updates-heading = E-mails de mise à jour
+auth-address-updates-since = Vous les avez demandés le
+auth-address-updates-unconfirmed = Confirmez d’abord votre adresse.
+auth-address-updates-submit = Enregistrer
 auth-address-link-title = Confirmer votre adresse e-mail
 auth-address-link-description = Confirmez que vous pouvez lire les messages envoyés à cette adresse, et utilisez-la pour votre compte.
 auth-address-link-submit = Confirmer l’adresse

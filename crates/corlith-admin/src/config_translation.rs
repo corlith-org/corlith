@@ -17,7 +17,7 @@ use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::language::configuration;
 use corlith_kernel::language::{Language, LanguageSettings};
-use corlith_kernel::{AppContext, Input, Principal};
+use corlith_kernel::{AppContext, LargeInput, Principal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -201,7 +201,7 @@ pub async fn save(
     principal: Principal,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let change: Change = input.parse()?;

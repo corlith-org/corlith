@@ -101,6 +101,10 @@ enum Task {
     /// `cargo install cargo-deny --locked`) and `npm audit` of the frontend's production
     /// dependencies (high severity fails); the full npm tree is reported, not enforced.
     Audit,
+    /// Whether every `Cargo.lock` outside the main workspace (the fuzz targets, the example
+    /// plugins) is up to date with its manifests. cargo goes to the network only for crates this
+    /// machine has not got; nothing is written.
+    Locks,
     /// What a first visit downloads, and the server-side render time, of the default theme's home
     /// and item pages and of pages of the administration: builds the frontend, runs
     /// `xtask/perf/measure.mjs` against the built render service and fails when a page is larger
@@ -566,6 +570,8 @@ const RELEASE_BUILD: Step = step(
 /// `cargo xtask release-features` as a step of `ci` (and so of the workflow that runs it):
 /// the release binary's graph is checked on every run, beside its build.
 const RELEASE_FEATURES: Step = step(".", "cargo", &["xtask", "release-features"]);
+/// `cargo xtask locks` as a step of `checks`.
+const LOCKS: Step = step(".", "cargo", &["xtask", "locks"]);
 /// The mail crate's SMTP tests against the compose `mail` service (`#[ignore]`d in a plain
 /// `cargo test`, which has no relay); no database, so they run once, not per backend.
 const TEST_SMTP: Step = step(
@@ -827,10 +833,11 @@ impl Task {
                 .chain([NPM_AUDIT])
                 .collect(),
             // Not a fixed list of steps: see `fuzz`, `package`, `release_features`,
-            // `release::check` and `annotate_log`.
+            // `locks`, `release::check` and `annotate_log`.
             Self::Fuzz { .. }
             | Self::Package { .. }
             | Self::ReleaseFeatures
+            | Self::Locks
             | Self::ReleaseCheck { .. }
             | Self::AnnotateLog { .. } => Vec::new(),
             Self::ReleaseKeys => vec![RELEASE_KEYS],
@@ -920,6 +927,7 @@ impl Task {
                 NPM_CI,
                 FMT,
                 CLIPPY,
+                LOCKS,
                 RELEASE_BUILD,
                 RELEASE_FEATURES,
                 FRONTEND_LINT,
@@ -1172,6 +1180,75 @@ fn release_features(root: &Path) -> Result<(), String> {
     }
 }
 
+/// The lock files outside the main workspace that [`locks`] leaves out, by folder. The one of the
+/// assistant's builds belongs to the image those run in: its manifest is generated and names the
+/// SDK where the image has it (`/opt/corlith/sdk`), so cargo cannot read it anywhere else, and the
+/// build in the image is `--locked`.
+const LOCKS_OF_IMAGES: [&str; 1] = ["crates/corlith-ai/plugin-build"];
+
+/// The folders, below `root`, of every lock file git knows but the main workspace's.
+fn lock_folders(root: &Path) -> Result<Vec<String>, String> {
+    let output = Command::new("git")
+        .args(["ls-files", "--", "*/Cargo.lock"])
+        .current_dir(root)
+        .output()
+        .map_err(|error| format!("could not run git: {error}"))?;
+    if !output.status.success() {
+        return Err(captured("git ls-files failed", &output.stderr));
+    }
+    let listed = String::from_utf8_lossy(&output.stdout);
+    let folders = listed
+        .lines()
+        .filter_map(|path| path.strip_suffix("/Cargo.lock"));
+    Ok(folders.map(str::to_owned).collect())
+}
+
+/// Whether the lock file in `folder` is up to date with its manifests.
+fn lock_is_current(folder: &Path) -> Result<(), String> {
+    let mut failed = String::new();
+    // First with what the machine has. That fails for a crate it has not got, too, so only an
+    // answer with the network open to cargo counts against the file.
+    for offline in [true, false] {
+        let mut command = Command::new("cargo");
+        command.args(["metadata", "--locked", "--format-version", "1"]);
+        if offline {
+            command.arg("--offline");
+        }
+        let output = command
+            .current_dir(folder)
+            .output()
+            .map_err(|error| format!("could not run cargo metadata: {error}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        failed = captured("cargo metadata --locked failed", &output.stderr);
+    }
+    Err(failed)
+}
+
+/// `cargo xtask locks`: no lock file outside the main workspace is behind its manifests.
+fn locks(root: &Path) -> Result<(), String> {
+    let mut behind = Vec::new();
+    for folder in lock_folders(root)? {
+        if LOCKS_OF_IMAGES.contains(&folder.as_str()) {
+            println!("{folder}: left out, it is of an image");
+            continue;
+        }
+        match lock_is_current(&root.join(&folder)) {
+            Ok(()) => println!("{folder}: up to date"),
+            Err(failed) => behind.push(format!(
+                "{folder}/Cargo.lock is not up to date with its manifests; `cargo metadata \
+                 --manifest-path {folder}/Cargo.toml` writes it\n{failed}"
+            )),
+        }
+    }
+    if behind.is_empty() {
+        Ok(())
+    } else {
+        Err(behind.join("\n"))
+    }
+}
+
 /// `cargo xtask annotate-log`: report what `log` says went wrong.
 fn annotate_log(title: &str, log: &Path) -> Result<(), String> {
     let bytes = std::fs::read(log).map_err(|error| format!("could not read the log: {error}"))?;
@@ -1232,6 +1309,15 @@ fn main() -> ExitCode {
     }
     if let Task::ReleaseFeatures = &cli.task {
         return match release_features(&root) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                failures::report(&message);
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Task::Locks = &cli.task {
+        return match locks(&root) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 failures::report(&message);
@@ -2156,6 +2242,43 @@ mod tests {
             assert!(Path::new(step.dir).is_relative(), "{step:?}");
         }
         assert!(repo_root().join("Cargo.toml").exists());
+    }
+
+    #[test]
+    fn a_lock_file_behind_its_manifest_is_found() {
+        assert!(Task::Checks.steps().contains(&LOCKS));
+        let folders = lock_folders(&repo_root()).expect("git lists them");
+        for krate in FUZZ_CRATES {
+            assert!(folders.iter().any(|folder| folder == krate.dir));
+        }
+        for left_out in LOCKS_OF_IMAGES {
+            assert!(folders.iter().any(|folder| folder == left_out));
+            let manifest = repo_root().join(left_out).join("Cargo.toml");
+            let manifest = std::fs::read_to_string(manifest).expect("a manifest");
+            assert!(manifest.contains("path = \"/opt/corlith/sdk\""));
+        }
+
+        let folder = std::env::temp_dir().join(format!("corlith-locks-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("src")).expect("a folder");
+        std::fs::write(folder.join("src/lib.rs"), "").expect("written");
+        let manifest = |version: &str| {
+            let text = format!(
+                "[package]\nname = \"held\"\nversion = \"{version}\"\nedition = \"2024\"\n\n\
+                 [workspace]\n"
+            );
+            std::fs::write(folder.join("Cargo.toml"), text).expect("written");
+        };
+        manifest("1.0.0");
+        let lock = "version = 4\n\n[[package]]\nname = \"held\"\nversion = \"1.0.0\"\n";
+        std::fs::write(folder.join("Cargo.lock"), lock).expect("written");
+        let current = lock_is_current(&folder);
+        manifest("1.1.0");
+        let behind = lock_is_current(&folder);
+        let after = std::fs::read_to_string(folder.join("Cargo.lock")).expect("still there");
+        std::fs::remove_dir_all(&folder).expect("removed");
+        assert_eq!(current, Ok(()));
+        assert!(behind.expect_err("behind").contains("--locked"));
+        assert_eq!(after, lock, "nothing is written");
     }
 
     #[test]

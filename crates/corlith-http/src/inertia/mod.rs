@@ -80,6 +80,15 @@ pub trait SharedProps: Send + Sync {
         self.shared(parts).await
     }
 
+    /// Props made from the page's others, once the shared ones are among them: they replace
+    /// whatever the page set under their keys. Every page passes here, so what is true of all
+    /// pages (the sheets of the designs a page shows) is said in one place. Only values the page
+    /// has at hand are seen ([`Props::get`]), not those it computes when asked. None by default.
+    fn derived(&self, component: &str, props: &Props) -> Map<String, Value> {
+        let _ = (component, props);
+        Map::new()
+    }
+
     /// Whether the page is rendered for a signed-in account, and so is kept encrypted in the
     /// browser's history ([`InertiaConfig::encrypt_history`]), stored by no cache (`no-store`)
     /// and never rendered on the server: whatever it lists, its shared props say who is signed
@@ -492,6 +501,9 @@ pub(crate) async fn render(
         }
     }
     let mut shared_props = props.merge_shared(config.shared.shared_for(parts, component).await?);
+    for (key, value) in config.shared.derived(component, &props) {
+        props = props.value(key, value);
+    }
     let resolved = props.resolve(&selection(parts, component)).await?;
     let mut props = resolved.props;
 

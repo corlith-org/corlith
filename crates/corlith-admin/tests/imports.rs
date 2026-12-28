@@ -586,13 +586,13 @@ async fn a_kept_number_of_a_hidden_entry_answers_as_if_none_were_kept(db: Db) {
     imported_pages(
         ctx,
         &[
-            ("One", "https://old.example/?p=7771"),
-            ("Two", "https://old.example/shop?p=7772"),
+            ("One", "https://old.example/?p=777100001"),
+            ("Two", "https://old.example/shop?p=777200001"),
         ],
     )
     .await;
     let mut anyone = visitor(&app).await;
-    for path in ["/?p=7771", "/shop?p=7772"] {
+    for path in ["/?p=777100001", "/shop?p=777200001"] {
         assert!(anyone.get(path).await.location().is_some(), "{path}: kept");
     }
     for title in ["One", "Two"] {
@@ -616,11 +616,13 @@ async fn a_kept_number_of_a_hidden_entry_answers_as_if_none_were_kept(db: Db) {
         .expect("hidden");
     }
     for (hidden, none) in [
-        ("/?p=7771", "/?p=8881"),
-        ("/shop?p=7772", "/shop?p=8882"),
-        ("/none?p=7771", "/none?p=8881"),
+        ("/?p=777100001", "/?p=888100001"),
+        ("/shop?p=777200001", "/shop?p=888200001"),
+        ("/none?p=777100001", "/none?p=888100001"),
     ] {
-        let (kept, free) = (&hidden[hidden.len() - 4..], &none[none.len() - 4..]);
+        // So long that no id or digest in a page has one by chance.
+        let number = |path: &'static str| path.rsplit_once('=').expect("a number").1;
+        let (kept, free) = (number(hidden), number(none));
         // The first page of each fills the page cache.
         anyone.get(none).await;
         let (a, b) = (anyone.get(hidden).await, anyone.get(none).await);
@@ -631,5 +633,5 @@ async fn a_kept_number_of_a_hidden_entry_answers_as_if_none_were_kept(db: Db) {
         );
         assert_eq!(plain(&a, kept), plain(&b, free), "{hidden}, as a visit");
     }
-    assert_eq!(anyone.get("/shop?p=7772").await.status, StatusCode::OK);
+    assert_eq!(anyone.get("/shop?p=777200001").await.status, StatusCode::OK);
 }

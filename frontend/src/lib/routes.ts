@@ -99,6 +99,7 @@ export const LOGIN_URL = "/login";
 export const SIGN_IN_LINK_URL = "/sign-in-link";
 export const ACCOUNT_URL = "/account";
 export const ACCOUNT_ADDRESS_URL = "/account/address";
+export const ACCOUNT_ADDRESS_UPDATES_URL = "/account/address/updates";
 export const ACCOUNT_ADDRESS_LINK_URL = "/account/address/link";
 export const ACCOUNT_ADDRESS_CONFIRM_URL = "/account/address/confirm";
 export const TWO_STEP_URL = "/login/two-step";

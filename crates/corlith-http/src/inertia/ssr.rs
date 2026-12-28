@@ -542,6 +542,14 @@ mod tests {
         );
     }
 
+    /// What the render service wrote of dates and numbers (`frontend/src/lib/written.ts`) reaches
+    /// the browser unchanged, or it writes them its own way and draws the page again.
+    #[test]
+    fn what_the_server_wrote_of_dates_comes_along_unchanged() {
+        let tag = "<meta name=\"corlith-written\" content=\"{&quot;d|en|{}&quot;:{&quot;0&quot;:&quot;1 &lt;of&gt; &amp;amp; \u{202f}AM&quot;}}\">";
+        assert_eq!(head_element(tag).as_deref(), Some(tag));
+    }
+
     #[test]
     fn refuses_anything_else() {
         let cases = [

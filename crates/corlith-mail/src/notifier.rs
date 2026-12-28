@@ -12,11 +12,45 @@
 //! **Tokens are never stored.** The auth flow issues the token inside the job and hands its
 //! notice to [`MailNotifier`], which only captures it for the job; the job renders the
 //! message and sends it at once through the mailer's delivery steps (suppression, rate
-//! limits, a send claimed once through the job's lease). The token exists in the worker's
+//! limits, a send claimed through the job's lease). The token exists in the worker's
 //! memory and in the sent message, never in a job payload, a dead-letter record or a log
-//! (the auth crate stores only its hash). A job that fails before sending is retried and
-//! issues a fresh token, which replaces the earlier one; a job that claimed its send is
-//! never repeated, so a reset link is mailed at most once per request.
+//! (the auth crate stores only its hash). A job that is tried again issues a fresh token, which
+//! replaces the earlier one; so of several messages only the last has a link that works.
+//!
+//! **While the mail server is away** (eighty-second review BW10) a request waits, for about three
+//! hours: its message is tried again after ten seconds, then less and less often, and every quarter
+//! of an hour in the end ([`RETRIES`]). So an outage of two hours costs a person nothing but the
+//! time. How long a link is good for (an hour for a reset, a day for the others) sets no bound
+//! here, for each attempt issues it anew. After three hours the job is dead, and the person has to
+//! ask again; an answer to something asked for in the morning should not come in the evening.
+//!
+//! * *Counted once.* The limits of the auth flow count the request at its first attempt. The job
+//!   then keeps what it found ([`Waiting`]: the account's id and credential epoch, no token) in its
+//!   own payload, before it hands over the message, and passes it back. (Where the flow itself
+//!   fails, for the database's sake, nothing is known and the next attempt counts anew.)
+//! * *It ends* when the account, its password or its address changed since, and when another address
+//!   was asked for: the flow says [`RequestEffect::Ended`].
+//! * *Asking again* (eighty-third review BX2). While a request has not run yet, the same request
+//!   joins it. Once it runs, a new one gets a job of its own, whose first attempt looks at the
+//!   earlier one ([`AccountRequests::follow`]): as long as that is good for what it was counted for
+//!   ([`AccountFlows::stands`]), the new one joins it and ends, uncounted. If not, it was asked for
+//!   after the change: it takes the earlier one's place and is a request like any other, counted. So
+//!   there are two jobs at most for one kind and address, each request leads to one message at most,
+//!   and whoever asks learns nothing of all this: the request path is the same.
+//! * *What may have been sent.* A send that broke off half-way may have reached the person. As
+//!   before there were so many attempts, it is made [`MOST_CUT_OFF`] times at most. So that an
+//!   outage is not taken for that, every attempt but the first asks whether the server is there
+//!   before it hands over anything ([`Transport::reach`](crate::Transport::reach)).
+//! * *An attempt that is stopped* (its time limit, a shutdown, a lost lease; eighty-third review BX1)
+//!   writes nothing at its end. The next one finds the claim of its send, if it got that far, and
+//!   counts it as one that broke off; unless the message is recorded as sent, and then all is done.
+//! * *What the record says.* A request the flow throttles, or that ended, is not done: its job ends
+//!   as cancelled, with the reason and without failure, for nobody has to look into it.
+//! * *How many one inbox gets.* Nothing in an outage; after it one message for each request that
+//!   waited, which is one for each kind and address (two if the second came past the buckets, see
+//!   below), and for a change of address one for each account that asked. The mailer's hourly
+//!   allowance of a recipient is one for each class of mail: it bounds the requests of one kind, and
+//!   not all of them together.
 //!
 //! **Confirming an address** of an account that is there already
 //! ([`AccountRequests::request_address`]) is such a request too: whether the address belongs to
@@ -62,11 +96,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use corlith_auth::{
-    AccountNotice, AccountNotifier, AddressAsk, RequestOutcome, SecretToken, SignUp,
-    fold_identifier, same_address, validate_email, validate_sign_up_email,
+    AccountNotice, AccountNotifier, AddressAsk, RequestEffect, RequestOutcome, Requested,
+    SecretToken, SignUp, Standing, UserService, fold_identifier, same_address, validate_email,
+    validate_sign_up_email,
 };
 use corlith_core::{Error, Result};
-use corlith_jobs::{EffectClaim, Job, JobContext, JobError, NewJob, Producer};
+use corlith_jobs::{Job, JobContext, JobError, NewJob, Producer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -74,7 +109,8 @@ use uuid::Uuid;
 use crate::address::Mailbox;
 use crate::admission::MailClass;
 use crate::delivery::{
-    Admitted, Mailer, Overflow, QUEUE, RESET_QUEUE, SUCCEEDED_RETENTION, recipients_digest,
+    Admitted, Mailer, Overflow, QUEUE, RESET_QUEUE, SUCCEEDED_RETENTION, Undelivered,
+    recipients_digest,
 };
 use crate::limits::ClientKey;
 use crate::message::Email;
@@ -193,16 +229,32 @@ impl AccountNotifier for MailNotifier {
 
 /// The auth flows a queued request runs, in the worker: the application runs them through
 /// its authority gate (they write accounts and tokens, and are audited there), with a
-/// `UserService` built `with_self_service(…, MailNotifier)`. Each answers what the requester
-/// would see; the job only uses it to tell success from failure.
+/// `UserService` built `with_self_service(…, MailNotifier)`. `earlier` is what the request found
+/// ([`Requested::standing`]) when it was counted, if it is run again: to be passed on.
 #[async_trait]
 pub trait AccountFlows: Send + Sync {
     /// `UserService::start_password_reset`, through the gate.
-    async fn request_password_reset(&self, email: &str) -> Result<RequestOutcome>;
+    async fn request_password_reset(
+        &self,
+        email: &str,
+        earlier: Option<&Standing>,
+    ) -> Result<Requested>;
     /// `UserService::start_registration`, through the gate.
-    async fn request_registration(&self, sign_up: SignUp) -> Result<RequestOutcome>;
+    async fn request_registration(
+        &self,
+        sign_up: SignUp,
+        earlier: Option<&Standing>,
+    ) -> Result<Requested>;
     /// `UserService::start_address_confirmation`, through the gate.
-    async fn request_address(&self, ask: AddressAsk) -> Result<RequestOutcome>;
+    async fn request_address(
+        &self,
+        ask: AddressAsk,
+        earlier: Option<&Standing>,
+    ) -> Result<Requested>;
+
+    /// Whether a request of `kind` that was counted earlier, and found `earlier` then, would still be
+    /// carried out: what the flow asks when it is run again. A read.
+    async fn stands(&self, kind: &RequestKind, earlier: &Standing) -> Result<bool>;
 
     /// A digest of `text`, which names an address, under a key of the site's: the same for the same
     /// text. Requests are told apart by it. Who sees it, in the queue or a copy of it, cannot try
@@ -220,6 +272,19 @@ pub trait AccountFlows: Send + Sync {
         _notice: &AccountNotice,
     ) -> Option<corlith_i18n::Messages> {
         None
+    }
+}
+
+/// [`AccountFlows::stands`] by `users`.
+pub async fn request_stands(
+    users: &UserService,
+    kind: &RequestKind,
+    earlier: &Standing,
+) -> Result<bool> {
+    match kind {
+        RequestKind::PasswordReset { email } => users.password_reset_stands(email, earlier).await,
+        RequestKind::Registration { email } => users.registration_stands(email, earlier).await,
+        RequestKind::Address { email, .. } => users.address_stands(email, earlier).await,
     }
 }
 
@@ -253,6 +318,50 @@ pub struct AccountRequest {
     /// A same-origin page to keep on the mailed link, so sign-up can return there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onward: Option<String>,
+    /// Set by the job itself, once the request was counted and its message not delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Waiting>,
+}
+
+/// What a request that waits for the mail server has behind it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub standing: Standing,
+    /// Sends that broke off half-way.
+    #[serde(default)]
+    pub cut_off: u32,
+    /// The id of the message an attempt is about to hand over, until that attempt has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// The seconds between the attempts at a request, a good three hours together (see the module
+/// documentation).
+const RETRIES: [u64; 17] = [
+    10, 30, 60, 180, 300, 600, 900, 900, 900, 900, 900, 900, 900, 900, 900, 900, 900,
+];
+/// How often a message is handed to a server that breaks off half-way.
+const MOST_CUT_OFF: u32 = 3;
+/// Why a job ended whose request the flow throttled.
+const TOO_MANY: &str = "too many requests within the hour; nothing was sent";
+/// Why a job ended whose request waited in vain.
+const OUTDATED: &str = "what was asked for changed while the message waited; nothing was sent";
+/// Why a job ended whose request was there already.
+const JOINED: &str = "the same request waits already and is still good; this one joined it";
+/// How long a request is put off while the earlier one finds out what it is about.
+const UNDECIDED: Duration = Duration::from_secs(1);
+
+/// `error` of attempt `attempt`, to be tried again in the time of a request's own.
+fn in_its_time(error: JobError, attempt: u32) -> JobError {
+    match error {
+        JobError::Retry(message) => {
+            let passed = usize::try_from(attempt.saturating_sub(1)).unwrap_or(usize::MAX);
+            let last = RETRIES[RETRIES.len() - 1];
+            let after = Duration::from_secs(RETRIES.get(passed).copied().unwrap_or(last));
+            JobError::RetryAfter { after, message }
+        }
+        other => other,
+    }
 }
 
 impl AccountRequest {
@@ -265,13 +374,14 @@ impl AccountRequest {
                 .as_deref()
                 .and_then(language_shape)
                 .map(str::to_owned),
+            waiting: None,
             onward: None,
         }
     }
 }
 
-/// What was requested. (A sign-up queued by an earlier version also carried a username; it
-/// is ignored.)
+/// What was requested. (A sign-up queued by an earlier version also carried a username, or a choice
+/// about update mail; both are ignored, for the holder of the link makes them.)
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RequestKind {
@@ -280,9 +390,6 @@ pub enum RequestKind {
     },
     Registration {
         email: String,
-        /// Default off. Older queued jobs omit it.
-        #[serde(default)]
-        updates_opt_in: bool,
     },
     /// Account `account` asks to confirm `email`: its own address, or one to change to.
     Address {
@@ -339,7 +446,7 @@ impl AccountRequest {
     fn email(&self) -> &str {
         match &self.kind {
             RequestKind::PasswordReset { email }
-            | RequestKind::Registration { email, .. }
+            | RequestKind::Registration { email }
             | RequestKind::Address { email, .. } => email,
         }
     }
@@ -401,10 +508,6 @@ impl Job for SignUpOverflow {
         self.0.summary()
     }
 }
-
-/// The side effect an [`AccountRequest`] job claims before it runs the auth flow, so a
-/// re-delivered job never issues (and mails) a second token.
-const ACCOUNT_EFFECT: &str = "mail.account_request";
 
 /// Serves the self-service account requests (see the module documentation). Cheap to
 /// clone.
@@ -523,7 +626,6 @@ impl AccountRequests {
         let mut request = AccountRequest::new(
             RequestKind::Registration {
                 email: email.to_owned(),
-                updates_opt_in: sign_up.updates_opt_in,
             },
             client_ip,
         );
@@ -548,7 +650,7 @@ impl AccountRequests {
             None,
         );
         let key = self.key(&request).await?;
-        let job = NewJob::new(&self.inner.producer, &request)?.unique_key(key);
+        let job = self.job(&request, key)?;
         self.inner
             .mailer
             .admit_account_and_enqueue(request.class(), ask.account, job)
@@ -556,12 +658,20 @@ impl AccountRequests {
             .map(outcome)
     }
 
-    /// The deduplication key of a request: its kind and a digest of whom it is about
-    /// ([`told_apart_by`]), so a flood of requests for one address holds one waiting job, and the
-    /// key shows no address.
+    /// The deduplication key of a request that has not run yet: its kind and a digest of whom it is
+    /// about ([`told_apart_by`]), so a flood of requests for one address holds one such job, and the
+    /// key shows no address. Once it runs it holds another ([`follow`](Self::follow)).
     async fn key(&self, request: &AccountRequest) -> Result<String> {
         let digest = self.inner.flows.digest(&told_apart_by(request)).await?;
         Ok(format!("{}:{digest}", request.kind_name()))
+    }
+
+    /// The job of a request, tried as often as [`RETRIES`] says.
+    fn job(&self, request: &impl Job, key: String) -> Result<NewJob> {
+        let attempts = u32::try_from(RETRIES.len()).map_err(Error::internal)? + 1;
+        Ok(NewJob::new(&self.inner.producer, request)?
+            .max_attempts(attempts)
+            .unique_key(key))
     }
 
     /// The same statements for every request whatever the address: the client's admission
@@ -574,20 +684,19 @@ impl AccountRequests {
         let class = request.class();
         let key = self.key(&request).await?;
         let recipient = recipients_digest([canonical_address(request.email())]);
-        let producer = &self.inner.producer;
-        let job = NewJob::new(producer, &request)?.unique_key(key.clone());
+        let job = self.job(&request, key.clone())?;
         let (job, overflow) = match class {
             // Resets wait on their own lane (eighth review Y1).
             MailClass::Reset => (
                 job.queue(RESET_QUEUE),
                 Overflow {
-                    job: NewJob::new(producer, &ResetOverflow(request))?.unique_key(key),
+                    job: self.job(&ResetOverflow(request), key)?,
                 },
             ),
             _ => (
                 job,
                 Overflow {
-                    job: NewJob::new(producer, &SignUpOverflow(request))?.unique_key(key),
+                    job: self.job(&SignUpOverflow(request), key)?,
                 },
             ),
         };
@@ -598,89 +707,176 @@ impl AccountRequests {
             .map(outcome)
     }
 
-    /// The job: claim the request once, run the auth flow capturing its notices, then send
-    /// each at once.
-    async fn run(&self, request: AccountRequest, ctx: JobContext) -> Result<(), JobError> {
-        if ctx.claim_effect(ACCOUNT_EFFECT).await? == EffectClaim::AlreadyClaimed {
-            // An earlier attempt ran the flow (and may have mailed a link): running it again
-            // would void that link and mail another.
+    /// What `request` has to do with an earlier one of its kind and address that is not finished
+    /// (see the module documentation, *Asking again*): it goes on in that one's place, or the error
+    /// says how it ends. From here on nobody joins it unseen.
+    async fn follow(&self, request: &AccountRequest, ctx: &JobContext) -> Result<(), JobError> {
+        let producer = &self.inner.producer;
+        let key = format!("{}:under-way", self.key(request).await?);
+        // One that was counted before was the first of the two.
+        if request.waiting.is_none()
+            && let Some(first) = ctx.key_holder(producer, &key).await?
+        {
+            let found = serde_json::from_value::<AccountRequest>(first.payload)
+                .ok()
+                .and_then(|first| first.waiting);
+            match found {
+                Some(found) => {
+                    let flows = &self.inner.flows;
+                    if flows.stands(&request.kind, &found.standing).await? {
+                        return Err(JobError::Dropped(JOINED.to_owned()));
+                    }
+                }
+                // It may have looked at the account before this one was asked for, and says so in a
+                // moment, or is done.
+                None if first.running => return Err(JobError::Defer(UNDECIDED)),
+                // It has yet to look, as this one would.
+                None => return Err(JobError::Dropped(JOINED.to_owned())),
+            }
+        }
+        if ctx.take_unique_key(producer, &key).await? {
+            Ok(())
+        } else {
+            Err(JobError::Dropped(OUTDATED.to_owned()))
+        }
+    }
+
+    /// What an attempt at `request` that was stopped left behind (eighty-third review BX1): how many
+    /// sends broke off by now, its own among them. `None`: its message was sent.
+    async fn cut_off_before(
+        &self,
+        request: &mut AccountRequest,
+        ctx: &JobContext,
+    ) -> Result<Option<u32>, JobError> {
+        let mailer = &self.inner.mailer;
+        let mut cut_off = 0;
+        let mut after = request.clone();
+        if let Some(waiting) = &mut after.waiting {
+            cut_off = waiting.cut_off;
+            waiting.cut_off += 1;
+            if let Some(message) = waiting.message.take()
+                && mailer.was_sent(&message).await?
+            {
+                return Ok(None);
+            }
+        }
+        if mailer.settle_in_job(request.class(), &after, ctx).await? {
+            *request = after;
+            cut_off += 1;
+        }
+        Ok(Some(cut_off))
+    }
+
+    /// The job: run the auth flow capturing its notices, then send each at once.
+    async fn run(&self, mut request: AccountRequest, ctx: &JobContext) -> Result<(), JobError> {
+        self.follow(&request, ctx).await?;
+        let Some(cut_off) = self.cut_off_before(&mut request, ctx).await? else {
             return Ok(());
+        };
+        if cut_off >= MOST_CUT_OFF {
+            return Err(given_up(cut_off, "the last attempt was stopped"));
         }
         let flows = &self.inner.flows;
+        let earlier = request.waiting.clone();
+        let standing = earlier.as_ref().map(|waiting| &waiting.standing);
         // The client was admitted (and charged) when the request was queued, by buckets sized
         // for the whole site; the auth flow's own per-address budget still applies, but its
         // per-client one is not charged again here: behind one shared client key it would drop
         // a real user's request that admission let through (sixth review W6).
-        let notices = ONWARD
-            .scope(RefCell::new(request.onward.clone()), async {
-                CAPTURED
-                    .scope(RefCell::new(Vec::new()), async {
-                        let outcome = match &request.kind {
-                            RequestKind::PasswordReset { email } => {
-                                flows.request_password_reset(email).await
-                            }
-                            RequestKind::Registration {
-                                email,
-                                updates_opt_in,
-                            } => {
-                                flows
-                                    .request_registration(
-                                        SignUp::new(email.clone()).updates_opt_in(*updates_opt_in),
-                                    )
-                                    .await
-                            }
-                            RequestKind::Address {
-                                account,
-                                credential_epoch,
-                                email,
-                                ..
-                            } => {
-                                let ask = AddressAsk {
-                                    account: *account,
-                                    credential_epoch: *credential_epoch,
-                                    address: email.clone(),
-                                };
-                                flows.request_address(ask).await
-                            }
+        let (outcome, notices) = CAPTURED
+            .scope(RefCell::new(Vec::new()), async {
+                let outcome = match &request.kind {
+                    RequestKind::PasswordReset { email } => {
+                        flows.request_password_reset(email, standing).await
+                    }
+                    RequestKind::Registration { email } => {
+                        flows
+                            .request_registration(SignUp::new(email.clone()), standing)
+                            .await
+                    }
+                    RequestKind::Address {
+                        account,
+                        credential_epoch,
+                        email,
+                        ..
+                    } => {
+                        let ask = AddressAsk {
+                            account: *account,
+                            credential_epoch: *credential_epoch,
+                            address: email.clone(),
                         };
-                        (outcome, CAPTURED.with(RefCell::take))
-                    })
-                    .await
+                        flows.request_address(ask, standing).await
+                    }
+                };
+                (outcome, CAPTURED.with(RefCell::take))
             })
             .await;
-        let (outcome, notices) = notices;
-        if let Err(error) = outcome {
-            ctx.release_effect(ACCOUNT_EFFECT).await?;
-            return Err(error.into());
+        let done = outcome?;
+        if let RequestOutcome::Throttled { .. } = done.outcome {
+            return Err(JobError::Dropped(TOO_MANY.to_owned()));
         }
-        let requested = request.language.as_deref().and_then(language_shape);
-        let onward = request.onward.clone();
+        if done.effect == RequestEffect::Ended {
+            return Err(JobError::Dropped(OUTDATED.to_owned()));
+        }
+        // A flow raises one notice at most.
         for notice in notices {
-            let email = ONWARD
-                .scope(RefCell::new(onward.clone()), async {
-                    match flows.messages(requested, &notice).await {
-                        Some(messages) => {
-                            corlith_i18n::within(messages, async { self.compose(&notice) }).await
-                        }
-                        None => self.compose(&notice),
-                    }
-                })
-                .await
-                .map_err(JobError::from)?;
-            if let Err(error) = self
-                .inner
-                .mailer
-                .deliver_in_job(email, request.class(), &ctx)
-                .await
-            {
-                // Nothing went out: a later attempt (or an administrator's retry) runs the
-                // flow again, with a fresh token.
-                ctx.release_effect(ACCOUNT_EFFECT).await?;
-                return Err(error);
+            // Written down before anything goes out: whatever becomes of this attempt, the next one
+            // knows that the request was counted.
+            request.waiting = done.standing.map(|standing| Waiting {
+                standing,
+                cut_off,
+                message: None,
+            });
+            let sent = self.send(&notice, &mut request, earlier.is_some(), ctx);
+            let Err(failed) = sent.await else {
+                continue;
+            };
+            let cut_off = cut_off + u32::from(failed.cut_off);
+            if cut_off >= MOST_CUT_OFF {
+                return Err(given_up(cut_off, &failed.error.to_string()));
             }
+            // Nothing went out, as far as anybody can tell: a later attempt runs the flow again,
+            // with a fresh token.
+            if let Some(waiting) = &mut request.waiting {
+                waiting.cut_off = cut_off;
+                waiting.message = None;
+                ctx.keep(&request).await?;
+            }
+            return Err(failed.error);
         }
         tracing::debug!(kind = request.kind_name(), "account request handled");
         Ok(())
+    }
+
+    /// Send the message for `notice`, which `request` caused, now. The request is kept with the
+    /// message's id first. `again`: it was tried before.
+    async fn send(
+        &self,
+        notice: &AccountNotice,
+        request: &mut AccountRequest,
+        again: bool,
+        ctx: &JobContext,
+    ) -> Result<(), Undelivered> {
+        let requested = request.language.as_deref().and_then(language_shape);
+        let messages = self.inner.flows.messages(requested, notice).await;
+        let composed = async { self.compose(notice) };
+        let onward = RefCell::new(request.onward.clone());
+        let email = ONWARD
+            .scope(onward, async {
+                match messages {
+                    Some(messages) => corlith_i18n::within(messages, composed).await,
+                    None => composed.await,
+                }
+            })
+            .await?;
+        if let Some(waiting) = &mut request.waiting {
+            waiting.message = Some(email.message_id.clone());
+            ctx.keep(&*request).await?;
+        }
+        self.inner
+            .mailer
+            .deliver_in_job(email, request.class(), again, ctx)
+            .await
     }
 
     /// The message for `notice`, rendered now. It is sensitive ([`Email::sensitive`]): the job
@@ -750,6 +946,13 @@ impl AccountRequests {
     }
 }
 
+/// The end of a request whose message broke off `cut_off` times.
+fn given_up(cut_off: u32, why: &str) -> JobError {
+    JobError::Permanent(format!(
+        "sending broke off {cut_off} times and may have sent the message: {why}"
+    ))
+}
+
 /// What a request job's handler returns.
 type Handled = std::pin::Pin<Box<dyn Future<Output = Result<(), JobError>> + Send>>;
 
@@ -769,7 +972,8 @@ where
                     "the account requests of this application are gone",
                 ));
             };
-            AccountRequests { inner }.run(request, ctx).await
+            let done = AccountRequests { inner }.run(request, &ctx).await;
+            done.map_err(|error| in_its_time(error, ctx.attempt()))
         })
     }
 }
@@ -825,10 +1029,10 @@ mod tests {
         let request = AccountRequest {
             kind: RequestKind::Registration {
                 email: "Alice+x@Example.com".into(),
-                updates_opt_in: false,
             },
             client_ip: None,
             language: None,
+            waiting: None,
             onward: None,
         };
         assert!(!format!("{request:?}").contains("lice"));
@@ -848,10 +1052,10 @@ mod tests {
         let same = AccountRequest {
             kind: RequestKind::Registration {
                 email: "alice@example.com".into(),
-                updates_opt_in: false,
             },
             client_ip: None,
             language: None,
+            waiting: None,
             onward: None,
         };
         assert_eq!(told_apart_by(&same), key, "one key per mailbox");
@@ -861,6 +1065,7 @@ mod tests {
             },
             client_ip: None,
             language: None,
+            waiting: None,
             onward: None,
         };
         assert_eq!(told_apart_by(&unparsable), "not an address");
@@ -874,6 +1079,7 @@ mod tests {
             },
             client_ip: None,
             language: None,
+            waiting: None,
             onward: None,
         };
         let own = ask(1, 0, "alice@example.com");
@@ -896,16 +1102,14 @@ mod tests {
         }))
         .expect("reads");
         assert_eq!(old.email(), "b@example.com");
-        assert!(
-            matches!(
-                old.kind,
-                RequestKind::Registration {
-                    updates_opt_in: false,
-                    ..
-                }
-            ),
-            "an older queued sign-up reads the updates choice as off"
-        );
+        // So is one with the choice about update mail, which goes nowhere.
+        let ticked: AccountRequest = serde_json::from_value(json!({
+            "kind": { "kind": "registration", "email": "b@example.com", "updates_opt_in": true },
+            "client_ip": null
+        }))
+        .expect("reads");
+        let kept = serde_json::to_string(&ticked).expect("serializes");
+        assert!(!kept.contains("updates"), "{kept}");
         assert!(
             old.language.is_none(),
             "requests queued before languages read as none"
@@ -913,6 +1117,21 @@ mod tests {
         // The overflow types carry the request itself.
         let wrapped = serde_json::to_value(ResetOverflow(old.clone())).expect("serializes");
         assert_eq!(wrapped, serde_json::to_value(&old).expect("serializes"));
+    }
+
+    #[test]
+    fn a_request_waits_for_three_hours() {
+        let waited: u64 = RETRIES.iter().sum();
+        assert!((3 * 3600..3 * 3600 + 900).contains(&waited), "{waited}");
+        let after = |attempt| match in_its_time(JobError::retry("down"), attempt) {
+            JobError::RetryAfter { after, .. } => after.as_secs(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((after(1), after(2), after(17)), (10, 30, 900));
+        // One that has more attempts, for whatever reason, goes on at the last pace.
+        assert_eq!((after(0), after(40)), (10, 900));
+        let gone = JobError::permanent("no such mailbox");
+        assert_eq!(in_its_time(gone.clone(), 1), gone);
     }
 
     #[test]
@@ -955,7 +1174,6 @@ mod tests {
             AccountRequest::new(
                 RequestKind::Registration {
                     email: "a@example.com".into(),
-                    updates_opt_in: false,
                 },
                 None,
             )

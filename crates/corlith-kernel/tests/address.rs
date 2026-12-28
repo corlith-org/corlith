@@ -179,7 +179,7 @@ async fn an_address_whose_link_is_over_is_not_kept(db: Db) {
         address: NEW.to_owned(),
     };
     ctx.users
-        .start_address_confirmation(&authorized(), ask)
+        .start_address_confirmation(&authorized(), ask, None)
         .await
         .expect("asked");
     let kept = async || {
@@ -196,4 +196,49 @@ async fn an_address_whose_link_is_over_is_not_kept(db: Db) {
     db.execute(&statement).await.expect("over");
     governance::prune_sign_ups(ctx).await.expect("prunes");
     assert_eq!(kept().await, 0);
+}
+
+/// A request whose mail waits for the mail server is run again at each attempt. The audit log
+/// records it once (eighty-second review BW10).
+#[corlith_db::test]
+async fn a_request_that_waits_is_recorded_once(db: Db) {
+    let transport = MemoryTransport::new();
+    let app = AppBuilder::testing(db.clone())
+        .mail_transport(Arc::new(transport.clone()))
+        .build()
+        .await
+        .expect("builds");
+    let ctx = app.context();
+    let ann = unconfirmed(ctx).await;
+    let person = Actor::user(ann).from_origin(Origin::testing(Bearer::Session, true));
+    let runner = InlineRunner::new(ctx.jobs.jobs().clone());
+    // The mail to the old address, about the change.
+    runner.run_due().await.expect("runs");
+    let before = transport.tried();
+    assert_eq!(transport.sent().len(), 1);
+    address::ask_to_confirm(ctx, &person).await.expect("asked");
+    for _ in 0..3 {
+        transport.fail_next(corlith_mail::SendError::transient("connection refused"));
+    }
+    for attempt in 1..=4 {
+        // The next attempt is due now, not in a while.
+        let statement = corlith_db::sea_query::Query::update()
+            .table("jobs")
+            .value(
+                "run_at",
+                corlith_db::Timestamp::saturating(chrono::Utc::now() - chrono::TimeDelta::hours(1)),
+            )
+            .to_owned();
+        db.execute(&statement).await.expect("due");
+        runner.run_due().await.expect("runs");
+        assert_eq!(transport.tried(), before + attempt);
+    }
+    assert_eq!(transport.sent().len(), 2);
+    let query = governance::AuditQuery {
+        action: Some("user.address_link".to_owned()),
+        limit: 50,
+        ..governance::AuditQuery::default()
+    };
+    let log = governance::audit_log(ctx, &query).await.expect("log");
+    assert_eq!(log.entries.len(), 1);
 }

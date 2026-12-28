@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use corlith_http::HttpError;
 use corlith_kernel::design::starters::{self, For};
-use corlith_kernel::{AppContext, Input, Principal};
+use corlith_kernel::{AppContext, Input, LargeInput, Principal};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -48,7 +48,7 @@ struct Kept {
 pub async fn keep(
     State(ctx): State<AppContext>,
     principal: Principal,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Json<Value>, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let sent: Kept = input.parse()?;

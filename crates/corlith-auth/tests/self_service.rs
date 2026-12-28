@@ -55,78 +55,73 @@ async fn register(h: &Harness, username: &str) -> corlith_auth::SecretToken {
         .expect("verification sent")
 }
 
+/// Whether update emails are wanted is said by who holds the link, when they use it, and by the
+/// account itself later (eighty-third review BX3).
 #[corlith_db::test]
-async fn sign_up_stores_the_updates_choice_and_leaves_it_off_by_default(db: Db) {
+async fn update_emails_are_chosen_with_the_link_and_later_by_the_account(db: Db) {
     let h = Harness::with_self_service(db, generous()).await;
-
-    assert_eq!(
-        h.users
-            .request_registration(SignUp::new("quiet@example.com"), IP)
+    let gate = corlith_auth::testing::authorized();
+    for (name, wanted) in [("quiet", false), ("news", true)] {
+        let token = register(&h, name).await;
+        let pending = h.users.find_by_email(&format!("{name}@example.com")).await;
+        let pending = pending.expect("reads").expect("pending");
+        assert!(!h.users.updates_opt_in(pending.id).await.expect("ok"));
+        let prepared = h
+            .users
+            .prepare_verification(token.expose(), name, PASSWORD, IP)
             .await
-            .expect("requests"),
-        RequestOutcome::Accepted
-    );
-    let quiet = h
-        .users
-        .find_by_email("quiet@example.com")
-        .await
-        .expect("reads")
-        .expect("pending");
-    assert!(
-        !h.users.updates_opt_in(quiet.id).await.expect("ok"),
-        "default off"
-    );
-
-    assert_eq!(
-        h.users
-            .request_registration(SignUp::new("news@example.com").updates_opt_in(true), IP)
+            .expect("prepares");
+        let verified = h
+            .users
+            .verify_email_prepared(&gate, token.expose(), name, PASSWORD, wanted, prepared)
             .await
-            .expect("requests"),
-        RequestOutcome::Accepted
-    );
-    let news = h
-        .users
-        .find_by_email("news@example.com")
-        .await
-        .expect("reads")
-        .expect("pending");
-    assert!(h.users.updates_opt_in(news.id).await.expect("ok"));
+            .expect("verifies");
+        let (stored, since) = h.users.updates_choice(verified.id).await.expect("reads");
+        assert_eq!((stored, since.is_some()), (wanted, wanted), "{name}");
+        // Another request to sign up with the address does not touch it.
+        let again = SignUp::new(format!("{name}@example.com"));
+        let again = h.users.request_registration(again, IP).await;
+        assert_eq!(again.expect("requests"), RequestOutcome::Accepted);
+        let after = h.users.updates_choice(verified.id).await.expect("reads");
+        assert_eq!(after, (stored, since));
 
-    // A later request for the same pending address does not change the stored choice.
-    assert_eq!(
-        h.users
-            .request_registration(SignUp::new("news@example.com"), IP)
+        // Saying the same again keeps the time; saying something else is stored.
+        let choose = |wanted| h.users.choose_updates(verified.id, wanted);
+        choose(wanted).await.expect("stored");
+        let after = h.users.updates_choice(verified.id).await.expect("reads");
+        assert_eq!(after, (stored, since));
+        choose(!wanted).await.expect("stored");
+        let (stored, since) = h.users.updates_choice(verified.id).await.expect("reads");
+        assert_eq!((stored, since.is_some()), (!wanted, !wanted), "{name}");
+    }
+}
+
+/// An earlier version stored the choice with the unconfirmed sign-up. It does not count.
+#[corlith_db::test]
+async fn a_choice_made_before_the_address_was_confirmed_is_dropped(db: Db) {
+    let h = Harness::with_self_service(db, generous()).await;
+    let gate = corlith_auth::testing::authorized();
+    for (name, wanted) in [("quiet", false), ("news", true)] {
+        let token = register(&h, name).await;
+        let ticked = Query::update()
+            .table("users")
+            .value("updates_opt_in", true)
+            .and_where(Expr::col("email").eq(format!("{name}@example.com")))
+            .to_owned();
+        assert_eq!(h.db.execute(&ticked).await.expect("ticked"), 1);
+        let prepared = h
+            .users
+            .prepare_verification(token.expose(), name, PASSWORD, IP)
             .await
-            .expect("requests"),
-        RequestOutcome::Accepted
-    );
-    assert!(h.users.updates_opt_in(news.id).await.expect("ok"));
-
-    let token = h
-        .notifier
-        .token_for("news@example.com", TokenPurpose::VerifyEmail)
-        .expect("verification sent");
-    let verified = h
-        .users
-        .verify_email(
-            &corlith_auth::testing::authorized(),
-            token.expose(),
-            "news",
-            PASSWORD,
-        )
-        .await
-        .expect("verifies");
-    assert!(h.users.updates_opt_in(verified.id).await.expect("ok"));
-
-    // An address that already has an account keeps its stored choice.
-    assert_eq!(
-        h.users
-            .request_registration(SignUp::new("news@example.com").updates_opt_in(false), IP)
+            .expect("prepares");
+        let verified = h
+            .users
+            .verify_email_prepared(&gate, token.expose(), name, PASSWORD, wanted, prepared)
             .await
-            .expect("requests"),
-        RequestOutcome::Accepted
-    );
-    assert!(h.users.updates_opt_in(verified.id).await.expect("ok"));
+            .expect("verifies");
+        let (stored, since) = h.users.updates_choice(verified.id).await.expect("reads");
+        assert_eq!((stored, since.is_some()), (wanted, wanted), "{name}");
+    }
 }
 
 #[corlith_db::test]
@@ -162,7 +157,7 @@ async fn sign_up_creates_a_pending_account_that_verification_activates(db: Db) {
     );
     assert!(
         !h.users.updates_opt_in(pending.id).await.expect("ok"),
-        "update emails stay off unless the sign-up asked for them"
+        "nobody has asked for update emails yet"
     );
     assert!(
         h.users
@@ -237,7 +232,7 @@ async fn sign_up_creates_a_pending_account_that_verification_activates(db: Db) {
         .expect("logs in after verification");
     assert!(
         !h.users.updates_opt_in(verified.id).await.expect("ok"),
-        "verification keeps the stored choice"
+        "update emails stay off unless the link's holder asks for them"
     );
 
     // Single use.

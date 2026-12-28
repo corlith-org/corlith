@@ -728,6 +728,12 @@ REST layer for the UI.
   refused. The site's own client sends a request refused with the code `csrf` once more, with
   the token the refusal set (`frontend/src/lib/csrf.ts`; streamed requests and uploads:
   `stream.ts`, `upload.ts`), so what was typed is not lost.
+- A form is read before its handler asks for permission, so it is small: 64 KiB
+  (`corlith_kernel::Input`). The forms that send whole texts, designs, lists or trees take a
+  `LargeInput`, 2 MiB, which reads nothing unless an account is signed in; they are listed in
+  `crates/corlith-admin/tests/form_limits.rs`, which fails for one that is not, and for a route that
+  reads a body in another way. More is answered on the form, as an error of its own, and is not kept.
+  Uploads and imports ask for permission first and have limits of their own.
 - Input that is refused leads back to the page it came from: the one the site's client names in
   `X-Corlith-From` (path and query), else a same-origin `Referer`, else `/`. Pages about
   credentials send no `Referer`. The header is believed only for a path of this site
@@ -1579,7 +1585,8 @@ SQLite or several instances against one server behave the same.
   template source. Built-in account templates can be replaced per site (`Templates::set`).
 - **Transports.** `SmtpTransport` (`lettre`, rustls with the platform verifier plus an
   optional extra root; STARTTLS required or implicit TLS; login; timeouts; 5xx replies are
-  permanent, everything else transient), `LogTransport` (development; never logs bodies),
+  permanent, a connection that breaks with the message under way is `FailureKind::CutOff`, for the
+  server may have taken it, everything else is transient), `LogTransport` (development; never logs bodies),
   `testing::MemoryTransport`. `MailSettings` refuses plaintext in production unless
   `allow_plaintext`, and credentials over plaintext except to this machine.
 - **Delivery.** `Mailer::send`/`send_in` enqueue a `SendMail` job on the `mail` queue
@@ -1588,7 +1595,12 @@ SQLite or several instances against one server behave the same.
   when a fixed-window rate limit of the message's `MailClass` (notice, reset,
   verification, own address, new address) is full — per recipient per hour, per class per minute (counting
   recipients) — so one class can never use up another's budget, claims the send through the job's lease (`claim_effect`, so a re-delivered
-  or lease-lost job never sends twice), then sends. Suppression and per-recipient limits
+  or lease-lost job never sends twice while an attempt may still be sending), then sends. A message the
+  server certainly did not take is given back to its recipients' hourly allowance. The claim of an attempt
+  that is gone (stopped by a restart, a time limit, a lost lease) is cleared by a later attempt once it is
+  older than a send can take (`JobContext::clear_abandoned_effect`, eighty-third review BX1), and the
+  message is tried again; until then the job waits. Asking whether the server is there and sending each
+  take at most a third of an attempt's time. Suppression and per-recipient limits
   key on `Mailbox::canonical` (lower case, no `+tag`, IDNA domain), so sub-addresses and
   case variants of one mailbox share one entry.
 - **Account mail** (feature `auth`): the self-service routes use `AccountRequests`, whose
@@ -1631,13 +1643,27 @@ SQLite or several instances against one server behave the same.
   accounts: eighth review Y9);
   the handlers hold `AccountRequests` weakly, so a dropped application
   is freed. A sign-up asks for an address only: the username is chosen with the password on
-  the link's page (seventh review X1). `Mailer::prune` deletes old rate counters and
+  the link's page (seventh review X1), as is whether update emails are wanted. `Mailer::prune` deletes old rate counters and
   delivery records (the kernel's hourly `kernel.mail_prune`, which also prunes the
   unconfirmed sign-ups that are over, through the gate);
   `MailNotifier` (plugged into `UserService::with_self_service`) only captures the flow's
   notices for the job, which renders and sends each at once. Tokens therefore exist only
   in worker memory and the sent message, never in a job payload, dead-letter record or
   log; a job that claimed its request is never re-run, so a link is mailed at most once.
+  *While the mail server is away* a request waits, for three hours, tried every quarter of an hour in
+  the end (eighty-second review BW10; the module documentation of `notifier.rs`). Each attempt issues
+  its link anew, so it is good for its whole time from when it is sent. The flow counts the request
+  and writes its audit record at the first attempt only: the job keeps what that found
+  (`corlith_auth::Standing`: the account and its credential epoch, no token) in its own payload
+  (`JobContext::keep`) and hands it back, and the flow ends a request whose account, password or
+  address is another by then. From the second attempt on the server is asked whether it is there
+  (`Transport::reach`) before it is given a message, and one that breaks off with a message under way
+  gets it three times at most; so does one whose attempts are stopped at that point, by a restart or a lost
+  lease, for each of those may have sent it too (eighty-third review BX1). *Asked for again while one waits*
+  it is the same request, and counted once, as long as the first still stands; one made after the account
+  changed takes the place of the first, is counted as its own, and the first ends (BX2). The request path
+  does the same writes in either case: the jobs sort it out. A request that is throttled or ended is no success: its job is
+  `cancelled`, with the reason (`JobError::Dropped`).
 - **In the application.** The kernel (`corlith_kernel::mail`) applies the mail schema (module `mail`, a reserved
   name), reads `[mail]` (an opaque section of the core settings: the mail crate depends on core) and validates it
   with the environment before anything starts, builds one `Mailer` on a producer it mints granted exactly
@@ -1669,6 +1695,10 @@ SQLite or several instances against one server behave the same.
     token in either case, so that what the page shows to wait is the same, and `user.address_link` in the
     audit log names no address. For an address of another account the token is thrown away and that
     account's owner is told (`AccountNotice::AddressInUse`).
+  - *Update emails* are asked for and withdrawn on the same page, and first on the page a sign-up's link
+    opens, never with the address (eighty-third review BX3): `users.updates_opt_in`, with the time in
+    `updates_opt_in_at`. Asking needs a confirmed address. It gives no authority, so the write takes the
+    gate's check of who asks but no witness.
   - *Limits* (eighty-second review BW1). The account that asks is known, so it is counted and not its
     client: no visitor, and nobody behind the same proxy, uses up what it needs. A request for the address
     the account *has* counts against that account alone, at every step: on the way in, in the flow (3 an
@@ -2817,8 +2847,9 @@ For visitors whose pages are cached (not signed in, and no plugin subscribes to 
 what they see) the resolved pieces, except those of plugins, which are filled in afterwards,
 are cached in the `paths` bin keyed by the shared change counter, the page and its language,
 tagged with the placements document, for at most an hour, and never when a content piece shows
-a private file nor for error pages (which answer any address); everyone else's are resolved per
-request.
+a private file; everyone else's are resolved per request. Error pages answer any address, so
+theirs are kept not by the address but by which placements it matches (exactly those are
+resolved for the entry), and the menu links of the address asked for are marked afterwards.
 
 **Plugin pieces** come only from a plugin's own hook `<plugin id>.piece` (its own namespace,
 declared in its manifest, so reviewed), called directly with `{ name, page: { kind, path,

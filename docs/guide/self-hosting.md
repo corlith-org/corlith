@@ -376,7 +376,7 @@ messages about a bad value never show the value.
 | `tls` | `CORLITH_MAIL__TLS` | `start_tls` | `start_tls` upgrades a plain connection and requires the upgrade. `implicit` uses TLS from the first byte. `none` is unencrypted. |
 | `allow_plaintext` | `CORLITH_MAIL__ALLOW_PLAINTEXT` | `false` | Lets production use `tls = "none"`. |
 | `ca_file` | `CORLITH_MAIL__CA_FILE` | unset | Path to a PEM file with an extra trusted certificate authority, for a relay with a private one. |
-| `timeout_secs` | `CORLITH_MAIL__TIMEOUT_SECS` | `60` | Limit for one whole send. Must be above zero with `smtp`. |
+| `timeout_secs` | `CORLITH_MAIL__TIMEOUT_SECS` | `60` | Limit for one whole send. Must be above zero with `smtp`. A send never takes more than a third of `jobs.timeout_secs`, and one of a password reset never more than 15 seconds. |
 | `from` | `CORLITH_MAIL__FROM` | `Corlith <no-reply@localhost.localdomain>` | The sender of every message, for example `Example <no-reply@example.com>`. Set a real address. |
 | `reply_to` | `CORLITH_MAIL__REPLY_TO` | unset | Reply-to address. |
 | `per_recipient_per_hour` | `CORLITH_MAIL__PER_RECIPIENT_PER_HOUR` | `20` | Messages one address may receive per hour, per class of mail. |
@@ -984,6 +984,12 @@ corlith mail suppress someone@example.org
 corlith mail unsuppress someone@example.org
 corlith mail suppressions --limit 100
 ```
+
+When the mail server cannot be reached, messages wait and are tried again. A link somebody asked for
+(sign-up, password reset, confirming an address) is tried for three hours, at least every 15 minutes, so
+after a shorter outage it arrives by itself, once, and works for its full time. If the account's password
+or address changed meanwhile, nothing is sent and the job ends as cancelled, with the reason. After three
+hours the job is dead and the person has to ask again.
 
 A suppressed address is skipped, not sent to. The same list is on the Mail page of the admin.
 Each change is audited. The site does not read bounce or complaint reports, so a bouncing

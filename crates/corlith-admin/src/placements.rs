@@ -9,7 +9,7 @@ use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::themes::BUILT_IN_ZONES;
 use corlith_kernel::themes::placements::{self, BLOCK, PLACEMENTS_ADMINISTER};
-use corlith_kernel::{AppContext, Input, Principal};
+use corlith_kernel::{AppContext, LargeInput, Principal};
 use corlith_theme::placements::{MAX_CONDITIONS, MAX_LISTING_ITEMS, MAX_PLACEMENTS};
 use corlith_theme::{PageKind, Placements, Zone};
 use serde_json::{Value, json};
@@ -145,7 +145,7 @@ pub async fn save(
     principal: Principal,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     admin(&principal, PLACEMENTS_ADMINISTER)?;
     let placements: Placements = input.parse()?;

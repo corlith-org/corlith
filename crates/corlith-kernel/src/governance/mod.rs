@@ -4609,38 +4609,41 @@ pub async fn delete_role(
 /// Start a sign-up ([`UserService::start_registration`]) through the gate, from the mail
 /// worker's request job (seventh review X8): it creates a pending account or issues a fresh
 /// confirmation link, each audited (`user.sign_up`, `user.verification_link`) as the
-/// self-service actor. The answer is what the requester sees; the notice goes to the
-/// application's notifier, after the change is committed only.
+/// self-service actor. The notice goes to the application's notifier, after the change is
+/// committed only. `earlier` is what the request found when it was counted, if it is run again
+/// because its message was not delivered: then it is not recorded once more.
 pub async fn start_registration(
     governance: &Governance,
     sign_up: corlith_auth::SignUp,
-) -> Result<corlith_auth::RequestOutcome> {
+    earlier: Option<&corlith_auth::Standing>,
+) -> Result<corlith_auth::Requested> {
     let lock = governance.lock().await?;
     let requested = lock
         .users
-        .start_registration(&lock.witness(), sign_up, None)
+        .start_registration(&lock.witness(), sign_up, None, earlier)
         .await?;
-    record_request(governance, &lock, requested.effect).await?;
+    record_request(governance, &lock, &requested, earlier).await?;
     record_pruned(&lock, requested.pruned).await?;
     lock.release().await?;
-    Ok(requested.outcome)
+    Ok(requested)
 }
 
 /// Start a password reset ([`UserService::start_password_reset`]) through the gate, from the
 /// mail worker's request job: a reset link issued to an account is audited
-/// (`user.reset_link`).
+/// (`user.reset_link`). `earlier` as in [`start_registration`].
 pub async fn start_password_reset(
     governance: &Governance,
     email: &str,
-) -> Result<corlith_auth::RequestOutcome> {
+    earlier: Option<&corlith_auth::Standing>,
+) -> Result<corlith_auth::Requested> {
     let lock = governance.lock().await?;
     let requested = lock
         .users
-        .start_password_reset(&lock.witness(), email, None)
+        .start_password_reset(&lock.witness(), email, None, earlier)
         .await?;
-    record_request(governance, &lock, requested.effect).await?;
+    record_request(governance, &lock, &requested, earlier).await?;
     lock.release().await?;
-    Ok(requested.outcome)
+    Ok(requested)
 }
 
 /// How many records of one self-service request action (`user.sign_up`,
@@ -4659,14 +4662,19 @@ pub const SELF_SERVICE_AUDIT_PER_ACCOUNT: u64 = 10;
 pub const SELF_SERVICE_SUMMARY_IDS: usize = 20;
 
 /// The audit record of what a self-service request wrote (nothing for no write): one by one
-/// up to [`SELF_SERVICE_AUDIT_PER_HOUR`] per action and hour, then counted (eighth review Y9).
+/// up to [`SELF_SERVICE_AUDIT_PER_HOUR`] per action and hour, then counted (eighth review Y9). Once
+/// for a request: one that is run again (`earlier`) replaces a link that reached nobody.
 async fn record_request(
     governance: &Governance,
     lock: &GovernanceLock,
-    effect: corlith_auth::RequestEffect,
+    requested: &corlith_auth::Requested,
+    earlier: Option<&corlith_auth::Standing>,
 ) -> Result<()> {
     use corlith_auth::{RequestEffect, TokenPurpose};
-    let (user_id, action) = match effect {
+    if earlier.is_some() {
+        return Ok(());
+    }
+    let (user_id, action) = match requested.effect {
         RequestEffect::SignedUp { user_id } => (user_id, actions::USER_SIGN_UP),
         RequestEffect::LinkIssued {
             user_id,
@@ -4771,12 +4779,14 @@ async fn record_pruned(lock: &GovernanceLock, pruned: u64) -> Result<()> {
 
 /// Finish a sign-up ([`UserService::verify_email`]) through the gate: the token proves
 /// the address; the account becomes active with the username and password its holder
-/// chose. Audited. `client_ip` is the requester's, for the redemption budget.
+/// chose, and wants update emails if they say so here (`updates_opt_in`). Audited. `client_ip` is
+/// the requester's, for the redemption budget.
 pub async fn verify_email(
     ctx: &AppContext,
     token: &str,
     username: &str,
     password: &str,
+    updates_opt_in: bool,
     client_ip: Option<std::net::IpAddr>,
 ) -> Result<User> {
     let actor = Actor::token_holder();
@@ -4789,9 +4799,17 @@ pub async fn verify_email(
         .prepare_verification(token, username, password, client_ip)
         .await?;
     let lock = ctx.governance.lock().await?;
+    let witness = lock.witness();
     let user = lock
         .users
-        .verify_email_prepared(&lock.witness(), token, username, password, prepared)
+        .verify_email_prepared(
+            &witness,
+            token,
+            username,
+            password,
+            updates_opt_in,
+            prepared,
+        )
         .await?;
     lock.record(
         &actor,

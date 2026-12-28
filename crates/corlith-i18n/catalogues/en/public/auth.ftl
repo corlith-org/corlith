@@ -20,7 +20,7 @@ auth-forgot-description = Enter the email address of your account and we will ma
 
 ## Sign up.
 auth-register-description = We will mail a link to confirm your address; there you choose your username and password.
-auth-register-updates = Email me product updates and security updates
+auth-updates = Email me product updates and security updates
 
 ## The page a mailed link leads to.
 auth-reset-title = Choose a new password
@@ -51,6 +51,10 @@ auth-address-change-heading = Change your address
 auth-address-change-description = We will mail a link to the new address. The address you have stays in use until you open that link. You are then signed out everywhere else, and your API tokens end.
 auth-address-new = New email address
 auth-address-password-description = Confirm it is you.
+auth-address-updates-heading = Update emails
+auth-address-updates-since = You asked for them on
+auth-address-updates-unconfirmed = Confirm your address first.
+auth-address-updates-submit = Save
 auth-address-link-title = Confirm your email address
 auth-address-link-description = Confirm that you can read mail at this address, and use it for your account.
 auth-address-link-submit = Confirm the address

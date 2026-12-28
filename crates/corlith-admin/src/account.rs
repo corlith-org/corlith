@@ -6,8 +6,9 @@
 //! address); these handlers only connect them to pages:
 //!
 //! * a request is answered with one message whether or not the address has an account; a
-//!   sign-up asks for the address (and an optional updates opt-in, off by default), and the
-//!   username is chosen with the password on the page the link leads to (seventh review X1);
+//!   sign-up asks for the address alone, and the username is chosen with the password on the page
+//!   the link leads to (seventh review X1), as is whether update emails are wanted (off by
+//!   default; eighty-third review BX3);
 //! * a token is read from the URL only to render the form and travels in the POST body;
 //!   pages that carry one are never cached and send `Referrer-Policy: no-referrer`;
 //! * every unusable token gives the same error, a password that fails the policy (or a taken
@@ -167,15 +168,13 @@ pub async fn register_page(
         .await
 }
 
-/// `{ email, updates_opt_in }`: no username is asked for here (it is chosen on the verify
-/// page, by the holder of the link). `updates_opt_in` defaults off. `to` is the page of this
-/// site to return to after sign-in.
+/// `{ email, to }`: no username is asked for here (it is chosen on the verify page, by the holder of
+/// the link). `to` is the page of this site to return to after sign-in. Anything else, such as the
+/// choice about update emails that this form once had, is ignored.
 #[derive(Debug, Deserialize)]
 pub struct RegisterInput {
     #[serde(default)]
     email: String,
-    #[serde(default)]
-    updates_opt_in: bool,
     #[serde(default)]
     to: Option<String>,
 }
@@ -193,11 +192,7 @@ pub async fn register(
     let outcome = ctx
         .mail
         .requests()?
-        .request_registration_keeping(
-            SignUp::new(input.email).updates_opt_in(input.updates_opt_in),
-            ip,
-            to.clone(),
-        )
+        .request_registration_keeping(SignUp::new(input.email), ip, to.clone())
         .await?;
     answered(
         &inertia,
@@ -311,8 +306,8 @@ pub async fn reset_page(
     token_form(inertia, &params, "Auth/ResetPassword").await
 }
 
-/// `{ token, password, password_confirmation }` (and `username` on the verify page), from
-/// the POST body (never the URL).
+/// `{ token, password, password_confirmation }` (and `username` and `updates_opt_in`, off when it is
+/// left out, on the verify page), from the POST body (never the URL).
 #[derive(Debug, Deserialize)]
 pub struct TokenInput {
     #[serde(default)]
@@ -323,6 +318,8 @@ pub struct TokenInput {
     password: String,
     #[serde(default)]
     password_confirmation: String,
+    #[serde(default)]
+    updates_opt_in: bool,
     /// The page of this site to go on to after sign-in (`POST /verify` only).
     #[serde(default)]
     to: Option<String>,
@@ -391,6 +388,7 @@ pub async fn verify(
     let input: TokenInput = input.parse()?;
     let password = input.password.clone();
     let username = input.username.clone();
+    let updates = input.updates_opt_in;
     let ip = client_ip(&ctx, &inertia);
     redeem(
         &inertia,
@@ -399,7 +397,9 @@ pub async fn verify(
         &input,
         |token| {
             let ctx = ctx.clone();
-            async move { governance::verify_email(&ctx, &token, &username, &password, ip).await }
+            async move {
+                governance::verify_email(&ctx, &token, &username, &password, updates, ip).await
+            }
         },
         verified(),
     )

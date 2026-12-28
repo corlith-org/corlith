@@ -10,7 +10,7 @@ use corlith_entity::Subtype;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::display::{self, Kind};
-use corlith_kernel::{AppContext, Input, Principal};
+use corlith_kernel::{AppContext, LargeInput, Principal};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -271,7 +271,7 @@ pub async fn save_presentation(
     Path((kind, name, presentation)): Path<(String, String, String)>,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     let subtype = load_subtype(&ctx, &principal, &kind, &name).await?;
     let input: PresentationInput = input.parse()?;
@@ -315,7 +315,7 @@ pub async fn save_entry_form(
     Path((kind, name, form)): Path<(String, String, String)>,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     let subtype = load_subtype(&ctx, &principal, &kind, &name).await?;
     let input: EntryFormInput = input.parse()?;

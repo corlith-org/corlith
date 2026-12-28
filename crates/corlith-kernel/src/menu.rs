@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::{PoisonError, RwLock};
 
 use corlith_auth::Principal;
-use corlith_core::{Error, Result, Text, msg};
+use corlith_core::{Error, Identifier, Result, Text, msg};
 use corlith_plugin::MainPage;
 use serde::Serialize;
 
@@ -62,19 +62,24 @@ impl MenuGroup {
     }
 }
 
-/// Whether `name` says the plugin's id and no more: its letters and digits, whatever their case and
-/// what stands between them. Then the id beside it would say the same twice; every other name is
-/// shown with the id. Which names could be taken for another's is not decided here: a list of
-/// brackets, and a rule of what plain words are, were each got round (eighty-second review BW6,
-/// BW13).
+/// Whether `name` is the plugin's id: letter case aside, and a space may stand for an underscore. Then
+/// the id beside it would say the same twice; every other name is shown with the id. Which names
+/// could be taken for another's is not decided here: a list of brackets, and a rule of what plain
+/// words are, were each got round (eighty-second review BW6, BW13), and so was leaving out what stands
+/// between the letters, for `forms_` is another plugin than `forms` (eighty-third review BX4).
 fn is_its_id(name: &str, id: &str) -> bool {
-    let said = |text: &str| -> String {
-        text.chars()
-            .filter(|c| !matches!(c, ' ' | '-' | '_'))
-            .map(|c| c.to_ascii_lowercase())
-            .collect()
-    };
-    said(name) == said(id)
+    name.len() == id.len()
+        && name
+            .bytes()
+            .zip(id.bytes())
+            .all(|(said, is)| said.eq_ignore_ascii_case(&is) || (said == b' ' && is == b'_'))
+}
+
+/// Whether one of `ids` differs from `id` by underscores alone.
+fn has_a_twin<'a>(id: &Identifier, ids: impl IntoIterator<Item = &'a Identifier>) -> bool {
+    let bare = |id: &Identifier| id.as_str().replace('_', "");
+    ids.into_iter()
+        .any(|other| other != id && bare(other) == bare(id))
 }
 
 /// A registered menu entry.
@@ -241,12 +246,23 @@ impl MenuRegistry {
     /// of the running plugins, that `principal` may open are in the plugins' group.
     ///
     /// A plugin names its page itself. Under that heading it is a plugin's whatever it is called,
-    /// and its id stands beside the name, unless the name says just that ([`is_its_id`]) and is not
-    /// also that of a page or a heading of Corlith or of another plugin's page. What is not seen of
-    /// a name is shown.
+    /// and its id stands beside the name, unless the name is that id ([`is_its_id`]), no other plugin
+    /// has the same id but for underscores, and the name is not also that of a page or a heading of
+    /// Corlith or of another plugin's page. What is not seen of a name is shown.
     pub fn grouped(&self, principal: &Principal, pages: Vec<MainPage>) -> Vec<MenuLink> {
+        self.grouped_beside(principal, pages, Some(&BTreeSet::new()))
+    }
+
+    /// [`grouped`](Self::grouped), where plugins without a page of `pages` count too: `installed`,
+    /// or when that is not known (`None`) any there may be, so that every id is shown.
+    pub(crate) fn grouped_beside(
+        &self,
+        principal: &Principal,
+        pages: Vec<MainPage>,
+        installed: Option<&BTreeSet<Identifier>>,
+    ) -> Vec<MenuLink> {
         let items = self.seen_by(principal);
-        let mut plugins = self.plugin_links(principal, pages);
+        let mut plugins = self.plugin_links(principal, pages, installed);
         let mut tree = build_in(&items, MenuGroup::Alone);
         for group in MenuGroup::HEADED {
             let mut children = build_in(&items, group);
@@ -267,7 +283,14 @@ impl MenuRegistry {
     }
 
     /// The links to those of `pages` that `principal` may open, by name.
-    fn plugin_links(&self, principal: &Principal, pages: Vec<MainPage>) -> Vec<MenuLink> {
+    fn plugin_links(
+        &self,
+        principal: &Principal,
+        pages: Vec<MainPage>,
+        installed: Option<&BTreeSet<Identifier>>,
+    ) -> Vec<MenuLink> {
+        // Of all of them, also those this person has no way to.
+        let running: Vec<Identifier> = pages.iter().map(|page| page.plugin.clone()).collect();
         let mut pages: Vec<(String, MainPage)> = pages
             .into_iter()
             .filter(|page| principal.can(&page.permission))
@@ -288,8 +311,12 @@ impl MenuRegistry {
         pages.sort_by(|(a, one), (b, two)| (a, &one.plugin).cmp(&(b, &two.plugin)));
         let like_another: Vec<bool> = pages
             .iter()
-            .map(|(name, _)| {
-                own.contains(name) || pages.iter().filter(|(other, _)| other == name).count() > 1
+            .map(|(name, page)| {
+                own.contains(name)
+                    || pages.iter().filter(|(other, _)| other == name).count() > 1
+                    || installed.is_none_or(|installed| {
+                        has_a_twin(&page.plugin, running.iter().chain(installed))
+                    })
             })
             .collect();
         pages
@@ -593,12 +620,15 @@ mod tests {
             "Forms",
             "Ｔrap",
             "trap.",
+            "T-rap",
+            "tr ap",
+            " trap",
             "お問い合わせ",
         ] {
             assert_eq!(shown(name), format!("{name} (trap)"));
         }
         // A name that is the id says whose it is already, unless something of Corlith is called so.
-        for name in ["Trap", "trap", "T-rap"] {
+        for name in ["Trap", "trap"] {
             assert_eq!(shown(name), name);
         }
         menu.add("a", MenuItem::new("trap", "Trap", "/admin/trap"));
@@ -610,6 +640,36 @@ mod tests {
             ["Trap", "Trap (trap)"],
             "the page of Corlith and the plugin's"
         );
+    }
+
+    /// Nor for one whose id differs by underscores, whether that one runs, has a page, or is seen by
+    /// who looks (eighty-third review BX4).
+    #[test]
+    fn attack_a_plugin_does_not_pass_for_one_that_differs_by_underscores() {
+        let menu = MenuRegistry::default();
+        let reader = Principal::anonymous(["plugin.web_forms.view", "plugin.forms.view"]);
+        let id = |id: &str| Identifier::new(id).expect("an id");
+        let shown = |pages: Vec<MainPage>, installed: Option<&BTreeSet<Identifier>>| -> String {
+            let tree = menu.grouped_beside(&reader, pages, installed);
+            tree[0].children[0].label.clone()
+        };
+        let one = || vec![page("web_forms", "Web forms")];
+        let others = BTreeSet::from([id("web_forms"), id("forms")]);
+        assert_eq!(shown(one(), Some(&others)), "Web forms");
+        assert_eq!(
+            shown(vec![page("web_forms", "WEB_forms")], Some(&others)),
+            "WEB_forms"
+        );
+        for name in ["Webforms", "Web  forms", "Web-forms", "Web forms "] {
+            let label = shown(vec![page("web_forms", name)], Some(&others));
+            assert_eq!(label, format!("{name} (web_forms)"));
+        }
+        let twin = BTreeSet::from([id("web_forms"), id("webforms")]);
+        assert_eq!(shown(one(), Some(&twin)), "Web forms (web_forms)");
+        assert_eq!(shown(one(), None), "Web forms (web_forms)", "not known");
+        // One that runs, and that this person may not open.
+        let two = vec![page("web_forms", "Web forms"), page("webforms", "Entries")];
+        assert_eq!(shown(two, Some(&others)), "Web forms (web_forms)");
     }
 
     #[test]

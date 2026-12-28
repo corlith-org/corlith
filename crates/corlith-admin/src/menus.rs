@@ -12,7 +12,7 @@ use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::paths::{self, MENUS_ADMINISTER};
 use corlith_kernel::terms::TERM;
-use corlith_kernel::{AppContext, CONTENT, Input, Principal, keys};
+use corlith_kernel::{AppContext, CONTENT, Input, LargeInput, Principal, keys};
 use corlith_paths::menu::{BUILT_IN, MAX_DEPTH, MAX_LINKS, MenuLink};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -157,7 +157,7 @@ pub async fn save(
     Path(name): Path<String>,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     admin(&principal, MENUS_ADMINISTER)?;
     let name = parse_name(&name)?;

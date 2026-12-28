@@ -139,6 +139,7 @@ cargo xtask test-frontend   # Vitest with coverage
 cargo xtask e2e             # Playwright against the Docker stack in compose.e2e.yaml
 cargo xtask e2e --db sqlite # the same suite against the single-container SQLite install
 cargo xtask test-db         # every crate's database tests on Postgres, MySQL, MariaDB, SQLite
+cargo xtask locks           # is every Cargo.lock outside the workspace up to date (in checks)
 ```
 
 `cargo xtask e2e` packages the example plugin (and the security-critical `guard` fixture),
@@ -188,8 +189,8 @@ unless `mail.allow_plaintext` is set, and never sends credentials unencrypted ex
 key in it, stops the start. Mail is delivered by the workers of the `mail` queue.
 
 Accounts (`[accounts]`): public sign-up is **off** by default. `accounts.registration = "open"` (`CORLITH_ACCOUNTS__REGISTRATION=open`)
-adds `/register` and `/verify`: a visitor gives an address, may tick a box to receive product and security update emails (off by default; the choice is stored on the new account; those emails are not sent yet), follows the link mailed to it and chooses a username and a
-password there, so an address cannot be claimed by someone who does not read its mail, and nothing a sign-up shows depends on
+adds `/register` and `/verify`: a visitor gives an address, follows the link mailed to it and chooses a username and a
+password there, and whether to receive product and security update emails (off by default; changed later at `/account/address`; those emails are not sent yet), so an address cannot be claimed by someone who does not read its mail, and nothing a sign-up shows depends on
 whether another address has an account; unconfirmed sign-ups appear as pending in "People" (delete, or send the link again; they
 cannot be given roles) and are removed once their link has expired, three days after they were created at the latest, by an hourly
 job (also while sign-up is closed). Redeeming a link is budgeted per client and per link, and password hashing runs at most twice

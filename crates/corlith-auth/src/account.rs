@@ -6,17 +6,27 @@
 //! to the address by an [`AccountNotifier`](crate::AccountNotifier). What differs between
 //! known and unknown addresses is solely which notice the address's owner receives.
 //!
-//! **A sign-up asks for an address** (seventh review X1), and may record whether the visitor
-//! asked for product and security update emails (default off; stored on the new pending
-//! account). The username is chosen with the password on the confirmation page, by whoever
-//! holds the link: so whether a username is free never depends on the state of another
-//! address, and only the inbox's owner learns anything about usernames. Until then the pending
-//! account carries a placeholder username ([`pending_username`]). Nothing sends those update
-//! emails yet.
+//! **A sign-up asks for an address** (seventh review X1) and nothing else. The username is chosen
+//! with the password on the confirmation page, by whoever holds the link: so whether a username
+//! is free never depends on the state of another address, and only the inbox's owner learns
+//! anything about usernames. Until then the pending account carries a placeholder username
+//! ([`pending_username`]).
+//!
+//! **Update emails** about the product and its security are wanted or not by the same person on the
+//! same page (off unless they say so), for anybody can type somebody's address into the sign-up
+//! form (eighty-third review BX3); and later on the account's own page
+//! ([`UserService::choose_updates`]). Nothing sends those emails yet.
 //!
 //! **Redeeming a link** is budgeted per client IP and per token, checked before any hashing,
 //! and only one redemption of a token hashes at a time (seventh review X3); the hashing
 //! itself has a bounded concurrency ([`PasswordHashing`](crate::PasswordHashing)).
+//!
+//! **A request that waits** (eighty-second review BW10). When its message cannot be delivered, the
+//! application runs a request again, for hours if need be, with a fresh link each time. It is
+//! counted against the limits the first time only: [`Requested::standing`] says what it found then,
+//! and whoever runs it again passes that. A request whose account is not as it was
+//! ([`Standing`]) ends there ([`RequestEffect::Ended`]): a link asked for before a password
+//! changed must not come afterwards, and nothing is begun anew for an account that is gone.
 //!
 //! The request methods ([`UserService::start_registration`],
 //! [`UserService::start_password_reset`]) and [`UserService::prune_sign_ups`] write accounts
@@ -32,6 +42,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use corlith_core::{Error, Message, Result, Text, ValidationErrors, msg};
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_db::{Timestamp, Tx};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::{built, is_unique, stamp};
@@ -44,7 +55,7 @@ use crate::token::{self, SecretToken, TokenPurpose, constant_time_eq};
 use crate::user::fold_identifier;
 use crate::user::{
     PreparedPassword, User, UserService, UserStatus, account_key, check_email, check_username,
-    fetch_user, fold, store_password,
+    fetch_user, fold, store_password, updates_choice,
 };
 
 /// Stored as the password hash of an account that has none yet (a pending sign-up). It is
@@ -123,32 +134,20 @@ impl Default for SelfServiceConfig {
     }
 }
 
-/// Input for [`UserService::start_registration`]: the address, and whether the visitor
-/// asked for product and security update emails. The username and the password are chosen
-/// when the address is confirmed ([`UserService::verify_email`]), so whoever controls the
-/// inbox — and only they — chooses them; a stranger who signs up with someone else's
-/// address first can plant neither.
+/// Input for [`UserService::start_registration`]: the address. The username, the password and
+/// whether update emails are wanted are chosen when the address is confirmed
+/// ([`UserService::verify_email_prepared`]), so whoever controls the inbox — and only they —
+/// chooses them; a stranger who signs up with someone else's address first can plant none.
 #[derive(Debug, Clone, Default)]
 pub struct SignUp {
     pub email: String,
-    /// Default off. Stored on a new pending account; ignored for an address that already
-    /// has one. Nothing sends those update emails yet.
-    pub updates_opt_in: bool,
 }
 
 impl SignUp {
     pub fn new(email: impl Into<String>) -> Self {
         Self {
             email: email.into(),
-            updates_opt_in: false,
         }
-    }
-
-    /// Sets whether this sign-up asked for product and security update emails.
-    #[must_use]
-    pub fn updates_opt_in(mut self, updates_opt_in: bool) -> Self {
-        self.updates_opt_in = updates_opt_in;
-        self
     }
 }
 
@@ -169,6 +168,37 @@ pub struct Requested {
     pub effect: RequestEffect,
     /// Unconfirmed sign-ups that were over and deleted first (sign-up requests only).
     pub pruned: u64,
+    /// What to pass when this request is run again because its message was not delivered. `None`
+    /// when there is no message.
+    pub standing: Option<Standing>,
+}
+
+impl Requested {
+    /// Nothing was done, and `outcome` is the answer.
+    pub fn nothing(outcome: RequestOutcome) -> Self {
+        Self {
+            outcome,
+            effect: RequestEffect::Nothing,
+            pruned: 0,
+            standing: None,
+        }
+    }
+
+    /// The account of a request that waited is not as it was.
+    pub(crate) fn ended() -> Self {
+        Self {
+            effect: RequestEffect::Ended,
+            ..Self::nothing(RequestOutcome::Accepted)
+        }
+    }
+}
+
+/// The account a counted request is about, as it was then. A new password, another address, status
+/// or role change the epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    pub account: Uuid,
+    pub credential_epoch: i64,
 }
 
 /// The authority writes a self-service request made.
@@ -185,6 +215,8 @@ pub enum RequestEffect {
         user_id: Uuid,
         purpose: TokenPurpose,
     },
+    /// The request had been counted earlier, and its account changed since: nothing was done.
+    Ended,
 }
 
 /// The shape check of a self-service sign-up's address: [`crate::validate_email`], and the
@@ -281,12 +313,14 @@ impl UserService {
     ///
     /// Requests are limited per address and per client IP
     /// ([`SelfServiceConfig::max_requests_per_email`]). Sign-ups that are over are pruned
-    /// first.
+    /// first. With `earlier`, the request was counted already and is run again (see the module
+    /// documentation).
     pub async fn start_registration(
         &self,
         gate: &crate::Authorized,
         sign_up: SignUp,
         client_ip: Option<IpAddr>,
+        earlier: Option<&Standing>,
     ) -> Result<Requested> {
         gate.admitted_by(self.mint.as_ref())?;
         let notifier = self.notifier()?;
@@ -295,25 +329,22 @@ impl UserService {
 
         let now = Utc::now();
         let limit = self.request_limit(throttle::REGISTRATION);
-        if let Some(outcome) = self.admit_request(&limit, email, client_ip, now).await? {
-            return Ok(Requested {
-                outcome,
-                effect: RequestEffect::Nothing,
-                pruned: 0,
-            });
+        if earlier.is_none()
+            && let Some(outcome) = self.admit_request(&limit, email, client_ip, now).await?
+        {
+            return Ok(Requested::nothing(outcome));
         }
         let pruned = self.prune_pending(now).await?;
 
-        let existing: Option<(Uuid, String, String)> = self
-            .db
-            .fetch_optional(
-                &Query::select()
-                    .columns(["id", "email", "status"])
-                    .from("users")
-                    .and_where(Expr::col("email_folded").eq(fold(email)))
-                    .to_owned(),
-            )
-            .await?;
+        let existing = self.holder_of(email).await?;
+        let found = existing.as_ref().map(|(_, _, standing)| *standing);
+        if earlier.is_some() && earlier != found.as_ref() {
+            return Ok(Requested {
+                pruned,
+                ..Requested::ended()
+            });
+        }
+        let existing = existing.map(|(email, status, standing)| (standing.account, email, status));
         let (notice, effect) = match existing {
             // A pending sign-up, in any spelling: a fresh link, to the stored address.
             Some((user_id, stored, status)) if status == UserStatus::Pending.as_str() => (
@@ -330,10 +361,7 @@ impl UserService {
                 }),
                 RequestEffect::Nothing,
             ),
-            None => match self
-                .insert_pending(email, sign_up.updates_opt_in, now)
-                .await
-            {
+            None => match self.insert_pending(email, now).await {
                 Ok(user_id) => (
                     Some(self.verification_notice(user_id, email, now).await?),
                     RequestEffect::SignedUp { user_id },
@@ -345,6 +373,15 @@ impl UserService {
                 Err(error) => return Err(error),
             },
         };
+        // An account that has just been made has its first epoch.
+        let made = match effect {
+            RequestEffect::SignedUp { user_id } => Some(Standing {
+                account: user_id,
+                credential_epoch: 0,
+            }),
+            _ => None,
+        };
+        let standing = notice.as_ref().and(found.or(made));
         if let Some(notice) = notice {
             deliver(notifier.as_ref(), notice).await;
         }
@@ -352,13 +389,43 @@ impl UserService {
             outcome: RequestOutcome::Accepted,
             effect,
             pruned,
+            standing,
         })
+    }
+
+    /// The account whose address is `email`: that address as stored, its status and standing.
+    async fn holder_of(&self, email: &str) -> Result<Option<(String, String, Standing)>> {
+        let found: Option<(Uuid, String, String, i64)> = self
+            .db
+            .fetch_optional(
+                &Query::select()
+                    .columns(["id", "email", "status", "credential_epoch"])
+                    .from("users")
+                    .and_where(Expr::col("email_folded").eq(fold(email)))
+                    .to_owned(),
+            )
+            .await?;
+        Ok(found.map(|(account, email, status, credential_epoch)| {
+            let standing = Standing {
+                account,
+                credential_epoch,
+            };
+            (email, status, standing)
+        }))
+    }
+
+    /// Whether a sign-up with `email` that found `earlier` when it was counted would be carried out
+    /// if it were run again ([`start_registration`](Self::start_registration)). A read.
+    pub async fn registration_stands(&self, email: &str, earlier: &Standing) -> Result<bool> {
+        let found = self.holder_of(email.trim()).await?;
+        Ok(found.is_some_and(|(_, _, standing)| standing == *earlier))
     }
 
     /// Finish a self-registration: confirm the address, choose the username and set the
     /// password. The account can log in afterwards. Any unusable token gives the same `token`
     /// field error, checked first; then a malformed or taken username, or a password that
-    /// fails the policy, is reported and leaves the token usable.
+    /// fails the policy, is reported and leaves the token usable. The account wants no update
+    /// emails, whatever a pending account of an earlier version says.
     pub async fn verify_email(
         &self,
         gate: &crate::Authorized,
@@ -366,21 +433,24 @@ impl UserService {
         username: &str,
         password: &str,
     ) -> Result<User> {
-        self.verify_email_with(gate, token, username, password, None)
+        self.verify_email_with(gate, token, username, password, false, None)
             .await
     }
 
     /// [`verify_email`](Self::verify_email) with the password hashed ahead
-    /// ([`prepare_verification`](Self::prepare_verification)).
+    /// ([`prepare_verification`](Self::prepare_verification)), and with whether the link's holder
+    /// wants update emails.
     pub async fn verify_email_prepared(
         &self,
         gate: &crate::Authorized,
         token: &str,
         username: &str,
         password: &str,
+        updates_opt_in: bool,
         prepared: PreparedPassword,
     ) -> Result<User> {
-        self.verify_email_with(gate, token, username, password, Some(prepared))
+        let prepared = Some(prepared);
+        self.verify_email_with(gate, token, username, password, updates_opt_in, prepared)
             .await
     }
 
@@ -532,6 +602,7 @@ impl UserService {
         token: &str,
         username: &str,
         password: &str,
+        updates_opt_in: bool,
         prepared: Option<PreparedPassword>,
     ) -> Result<User> {
         gate.admitted_by(self.mint.as_ref())?;
@@ -581,6 +652,7 @@ impl UserService {
                 .table("users")
                 .value("email_verified_at", now)
                 .value("status", UserStatus::Active.as_str())
+                .values(updates_choice(updates_opt_in, now))
                 .and_where(Expr::col("id").eq(user.id))
                 .and_where(Expr::col("status").eq(UserStatus::Pending.as_str()))
                 .to_owned(),
@@ -595,12 +667,14 @@ impl UserService {
     /// reported; otherwise the answer is [`RequestOutcome::Accepted`] (or throttled, per
     /// address and IP) whether or not the address belongs to an account. Only an active,
     /// confirmed account receives a [`AccountNotice::PasswordReset`] link, which replaces any
-    /// earlier one.
+    /// earlier one. With `earlier`, the request was counted already and is run again (see the
+    /// module documentation).
     pub async fn start_password_reset(
         &self,
         gate: &crate::Authorized,
         email: &str,
         client_ip: Option<IpAddr>,
+        earlier: Option<&Standing>,
     ) -> Result<Requested> {
         gate.admitted_by(self.mint.as_ref())?;
         let notifier = self.notifier()?;
@@ -611,27 +685,19 @@ impl UserService {
 
         let now = Utc::now();
         let limit = self.request_limit(throttle::PASSWORD_RESET);
-        if let Some(outcome) = self.admit_request(&limit, email, client_ip, now).await? {
-            return Ok(Requested {
-                outcome,
-                effect: RequestEffect::Nothing,
-                pruned: 0,
-            });
-        }
-        let account: Option<(Uuid, String, String, Option<Timestamp>)> = self
-            .db
-            .fetch_optional(
-                &Query::select()
-                    .columns(["id", "email", "status", "email_verified_at"])
-                    .from("users")
-                    .and_where(Expr::col("email_folded").eq(fold(email)))
-                    .to_owned(),
-            )
-            .await?;
-        let mut effect = RequestEffect::Nothing;
-        if let Some((user_id, stored_email, status, Some(_))) = account
-            && status == UserStatus::Active.as_str()
+        if earlier.is_none()
+            && let Some(outcome) = self.admit_request(&limit, email, client_ip, now).await?
         {
+            return Ok(Requested::nothing(outcome));
+        }
+        let account = self.can_reset(email).await?;
+        let standing = account.as_ref().map(|(_, standing)| *standing);
+        if earlier.is_some() && earlier != standing.as_ref() {
+            return Ok(Requested::ended());
+        }
+        let mut effect = RequestEffect::Nothing;
+        if let Some((stored_email, Standing { account, .. })) = account {
+            let user_id = account;
             let expires_at = expiry(now, self.self_service.reset_ttl);
             let token = self
                 .issue_token(user_id, TokenPurpose::PasswordReset, now, expires_at, None)
@@ -652,7 +718,43 @@ impl UserService {
             outcome: RequestOutcome::Accepted,
             effect,
             pruned: 0,
+            standing,
         })
+    }
+
+    /// The account a reset for `email` would send a link to: its address as stored, and standing.
+    async fn can_reset(&self, email: &str) -> Result<Option<(String, Standing)>> {
+        let account: Option<(Uuid, String, String, Option<Timestamp>, i64)> = self
+            .db
+            .fetch_optional(
+                &Query::select()
+                    .columns([
+                        "id",
+                        "email",
+                        "status",
+                        "email_verified_at",
+                        "credential_epoch",
+                    ])
+                    .from("users")
+                    .and_where(Expr::col("email_folded").eq(fold(email)))
+                    .to_owned(),
+            )
+            .await?;
+        Ok(account.and_then(|(id, email, status, confirmed, epoch)| {
+            let standing = Standing {
+                account: id,
+                credential_epoch: epoch,
+            };
+            (confirmed.is_some() && status == UserStatus::Active.as_str())
+                .then_some((email, standing))
+        }))
+    }
+
+    /// Whether a reset for `email` that found `earlier` when it was counted would be carried out if
+    /// it were run again ([`start_password_reset`](Self::start_password_reset)). A read.
+    pub async fn password_reset_stands(&self, email: &str, earlier: &Standing) -> Result<bool> {
+        let found = self.can_reset(email.trim()).await?;
+        Ok(found.is_some_and(|(_, standing)| standing == *earlier))
     }
 
     /// Finish a password reset: set the new password, void every outstanding reset token,
@@ -886,12 +988,7 @@ impl UserService {
             .await
     }
 
-    async fn insert_pending(
-        &self,
-        email: &str,
-        updates_opt_in: bool,
-        now: DateTime<Utc>,
-    ) -> Result<Uuid> {
+    async fn insert_pending(&self, email: &str, now: DateTime<Utc>) -> Result<Uuid> {
         let id = Uuid::now_v7();
         let username = pending_username(id);
         let now = stamp(now);
@@ -909,7 +1006,6 @@ impl UserService {
                         "status",
                         "created_at",
                         "updated_at",
-                        "updates_opt_in",
                     ])
                     .values([
                         id.into(),
@@ -921,7 +1017,6 @@ impl UserService {
                         UserStatus::Pending.as_str().into(),
                         now.into(),
                         now.into(),
-                        updates_opt_in.into(),
                     ])
                     .map_err(built)?
                     .to_owned(),

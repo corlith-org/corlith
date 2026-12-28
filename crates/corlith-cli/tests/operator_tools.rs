@@ -250,7 +250,10 @@ async fn accounts_are_listed_filtered_and_shown(db: Db) {
     let out = cli(ctx, &["user", "list", "--filter", "username=bob"], "")
         .await
         .expect("listed");
-    assert!(out.contains("bob") && !out.contains("ada"), "{out}");
+    // Whole words: an id may have `ada` in it.
+    let has = |name: &str| out.split_whitespace().any(|word| word == name);
+    assert!(has("bob") && !has("ada"), "{out}");
+    assert!(!out.contains("ada@"), "{out}");
 
     let shown = run(
         ctx,

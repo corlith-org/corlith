@@ -112,6 +112,7 @@ async fn v5_a_bogus_token_never_takes_the_gate(db: Db) {
                 "bogus.token",
                 "someone",
                 "correct horse battery",
+                false,
                 None,
             )
             .await;
@@ -133,6 +134,7 @@ async fn reset_token(requesting: &corlith_auth::UserService, recorder: &Recorder
         .start_password_reset(
             &corlith_auth::testing::authorized(),
             "vera@example.com",
+            None,
             None,
         )
         .await

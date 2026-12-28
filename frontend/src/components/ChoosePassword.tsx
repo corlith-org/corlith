@@ -7,12 +7,13 @@ import { FORGOT_PASSWORD_URL, REGISTER_URL, withTo } from "../lib/routes";
 import type { TokenPayload } from "../types/contract";
 import { Button } from "./Button";
 import { Notice } from "./display";
-import { Field } from "./Field";
+import { CheckboxField, Field } from "./Field";
 import { TextInput } from "./inputs";
 import { PageHeader } from "./PageHeader";
 
 /**
- * The page a mailed link leads to: choose a password (and, finishing a sign-up, the username).
+ * The page a mailed link leads to: choose a password (and, finishing a sign-up, the
+ * username and whether update emails are wanted, which they are not unless the box is ticked).
  * The token from the link is read once to fill the form, removed from the address bar and sent
  * in the request body (never in a URL). Every unusable token shows the one message, with a way
  * to ask for a new link.
@@ -25,11 +26,11 @@ export function ChoosePassword({
   to = null,
   submitLabel,
   newLink,
-  chooseUsername = false,
+  signingUp = false,
 }: {
   title: string;
-  /** Ask for the username too (finishing a sign-up). */
-  chooseUsername?: boolean;
+  /** Ask for the username and about update emails too (finishing a sign-up). */
+  signingUp?: boolean;
   action: string;
   /** The page's own path, which the address bar is reduced to. */
   path: string;
@@ -42,8 +43,8 @@ export function ChoosePassword({
 }) {
   const t = useT();
   const form = useAppForm<TokenPayload>(
-    chooseUsername
-      ? { token, username: "", password: "", password_confirmation: "", to }
+    signingUp
+      ? { token, username: "", password: "", password_confirmation: "", updates_opt_in: false, to }
       : { token, password: "", password_confirmation: "" },
   );
   useTokenFreeAddress(path);
@@ -78,7 +79,7 @@ export function ChoosePassword({
               <p>{t("auth-link-not-now", { reason: notNow.join(" ") })}</p>
             </Notice>
           )}
-          {chooseUsername && (
+          {signingUp && (
             <Field id="username" label={t("auth-username")} errors={form.error("username")} required>
               {(control) => (
                 <TextInput
@@ -118,6 +119,16 @@ export function ChoosePassword({
               />
             )}
           </Field>
+          {signingUp && (
+            <CheckboxField
+              id="updates_opt_in"
+              label={t("auth-updates")}
+              checked={form.data.updates_opt_in ?? false}
+              onCheckedChange={(checked) => {
+                form.set("updates_opt_in", checked);
+              }}
+            />
+          )}
           <div className="form__actions">
             <Button type="submit" variant="primary" disabled={form.processing}>
               {submitLabel}

@@ -28,7 +28,7 @@ use corlith_kernel::editorial::schedule::{self, Action};
 use corlith_kernel::editorial::working::{self, Draft, Subject};
 use corlith_kernel::editorial::{self as editorial, PUBLISHING_ADMINISTER, PUBLISHING_SCHEDULE};
 use corlith_kernel::paths::{self, LayoutPage};
-use corlith_kernel::{AppContext, Input, Principal};
+use corlith_kernel::{AppContext, Input, LargeInput, Principal};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -88,7 +88,7 @@ async fn save(
     ctx: &AppContext,
     principal: &Principal,
     subject: Subject,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Json<Value>, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let input: WorkingCopyInput = input.parse()?;
@@ -124,7 +124,7 @@ pub async fn save_item(
     State(ctx): State<AppContext>,
     principal: Principal,
     Path((kind, id)): Path<(String, String)>,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Json<Value>, HttpError> {
     let subject = item_subject(&ctx, &kind, &id)?;
     save(&ctx, &principal, subject, input).await
@@ -134,7 +134,7 @@ pub async fn save_new(
     State(ctx): State<AppContext>,
     principal: Principal,
     Path((kind, subtype)): Path<(String, String)>,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Json<Value>, HttpError> {
     let subject = new_subject(&ctx, &kind, &subtype)?;
     save(&ctx, &principal, subject, input).await
@@ -286,21 +286,10 @@ async fn render_preview(
         } => format!("/admin/content/{entity_type}/new/{subtype}"),
     };
     let tree = serde_json::to_value(&presented.tree).map_err(Error::internal)?;
-    let shown = [("display", &tree), ("layout", &layout)];
-    let styles = corlith_kernel::design::serve::page_styles(
-        &shown
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value.clone()))
-            .collect(),
-    );
-    let mut props = Props::new();
-    if let Some(styles) = styles {
-        props = props.value("page_styles", styles);
-    }
     let mut response = inertia
         .render(
             "Site/Preview",
-            props
+            Props::new()
                 .value("subtype", SubtypeView::from(&subtype))
                 .value("entity", entity)
                 .value("display", tree)

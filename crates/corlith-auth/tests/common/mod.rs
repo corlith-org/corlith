@@ -181,7 +181,7 @@ impl SelfService for UserService {
         sign_up: corlith_auth::SignUp,
         ip: Option<std::net::IpAddr>,
     ) -> corlith_core::Result<corlith_auth::RequestOutcome> {
-        self.start_registration(&corlith_auth::testing::authorized(), sign_up, ip)
+        self.start_registration(&corlith_auth::testing::authorized(), sign_up, ip, None)
             .await
             .map(|requested| requested.outcome)
     }
@@ -191,7 +191,7 @@ impl SelfService for UserService {
         email: &str,
         ip: Option<std::net::IpAddr>,
     ) -> corlith_core::Result<corlith_auth::RequestOutcome> {
-        self.start_password_reset(&corlith_auth::testing::authorized(), email, ip)
+        self.start_password_reset(&corlith_auth::testing::authorized(), email, ip, None)
             .await
             .map(|requested| requested.outcome)
     }

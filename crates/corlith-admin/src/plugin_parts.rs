@@ -17,7 +17,7 @@ use corlith_kernel::plugin_outside::connections;
 use corlith_kernel::plugin_public::documents::Shown;
 use corlith_kernel::plugin_public::secrets::withhold_forms;
 use corlith_kernel::plugin_public::with_words;
-use corlith_kernel::{AppContext, Input, Principal};
+use corlith_kernel::{AppContext, Input, LargeInput, Principal};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -48,7 +48,7 @@ pub async fn panel(
     State(ctx): State<AppContext>,
     principal: Principal,
     Path((id, name)): Path<(String, String)>,
-    input: Input,
+    input: LargeInput,
 ) -> Answer {
     let draft: Draft = input.parse()?;
     let id = parse_name(&id)?;

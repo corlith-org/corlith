@@ -151,7 +151,7 @@ pub use crate::context::{
     AppContext, ContextWatch, SITE_CONFIG, SITE_NAME_MAX_CHARS, SITE_SLOGAN_MAX_CHARS, Services,
     SiteConfig, SiteSchema, WeakContext, site_problems,
 };
-pub use crate::extract::Input;
+pub use crate::extract::{Input, LargeInput};
 pub use crate::host::KernelHost;
 pub use crate::menu::{MenuGroup, MenuItem, MenuLink, MenuRegistry};
 pub use crate::module::{

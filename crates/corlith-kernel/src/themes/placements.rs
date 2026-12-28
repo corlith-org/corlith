@@ -329,7 +329,10 @@ async fn resolve_piece(
             // The links carry the page language's addresses: so does the page's own.
             let languages = ctx.languages.settings().await?;
             let here = languages.localized_path(page.language, &corlith_paths::encode(page.path));
-            corlith_paths::menu::trail(&mut links, &here, None);
+            // An error page's pieces are kept for every address: marked afterwards.
+            if page.kind != PageKind::Error {
+                corlith_paths::menu::trail(&mut links, &here, None);
+            }
             shared(json!({
                 "kind": "menu",
                 "id": id,
@@ -543,8 +546,9 @@ fn compute<'a>(
     ctx: &'a AppContext,
     principal: &'a Principal,
     page: &'a PageContext<'a>,
+    only: Option<&'a [String]>,
 ) -> Boxed<'a, Result<ZonePieces>> {
-    Box::pin(computed(ctx, principal, page))
+    Box::pin(computed(ctx, principal, page, only))
 }
 
 /// `placements` with every item a piece names by its key named by the id that has it now, whoever
@@ -572,6 +576,7 @@ async fn computed(
     ctx: &AppContext,
     principal: &Principal,
     page: &PageContext<'_>,
+    only: Option<&[String]>,
 ) -> Result<ZonePieces> {
     // Headings and text pieces in the page's language (configuration translation; the cache
     // of pieces is keyed by the language).
@@ -590,7 +595,11 @@ async fn computed(
         .iter()
         .filter(|placement| placement.enabled)
     {
-        if !placement.conditions.matches(page, &roles) {
+        let shown = match only {
+            Some(ids) => ids.contains(&placement.id),
+            None => placement.conditions.matches(page, &roles),
+        };
+        if !shown {
             continue;
         }
         let Some(resolved) = resolve_piece(ctx, principal, page, placement, &mut menus).await?
@@ -625,20 +634,32 @@ pub fn pieces<'a>(
         let result = async {
             // What the page itself left of its budget for live parts; all blocks share it.
             let left = crate::design::live::left_now();
-            let compute = || crate::design::live::with_left(left, compute(ctx, principal, page));
-            // Error pages answer any address: their pieces are never cached per path (a flood of
-            // unknown addresses must not fill the cache).
-            if page.kind == PageKind::Error || ctx.pages.bypass_reason(principal).is_some() {
+            let kept = ctx.pages.bypass_reason(principal).is_none();
+            // Error pages answer any address, so nothing of theirs is kept by address (a flood
+            // of unknown ones must not fill the cache): it is kept by which placements the
+            // address matches, of which the placements allow only so many, and exactly those
+            // are resolved.
+            let matched = match (kept, page.kind) {
+                (true, PageKind::Error) => Some(matching(ctx, principal, page).await?),
+                _ => None,
+            };
+            let only = matched.as_deref();
+            let compute =
+                || crate::design::live::with_left(left, compute(ctx, principal, page, only));
+            if !kept {
                 return Ok::<Value, Error>(Value::Object(compute().await?.0));
             }
             let epoch = crate::plugins::decision_epoch(&ctx.db).await?;
+            let shown_on = match only {
+                Some(ids) => serde_json::to_string(ids).map_err(Error::internal)?,
+                None => page.path.to_owned(),
+            };
             let key = format!(
-                "pieces:anonymous:e{epoch}{}:{}:{}:{}:{}",
+                "pieces:anonymous:e{epoch}{}:{}:{}:{}:{shown_on}",
                 left.key(),
                 page.kind.name(),
                 page.subtype.unwrap_or_default(),
                 page.language,
-                page.path
             );
             let mut tags = vec![
                 Tag::config(PLACEMENTS_DOCUMENT)?,
@@ -670,6 +691,11 @@ pub fn pieces<'a>(
         .await;
         match result {
             Ok(mut zones) => {
+                if page.kind == PageKind::Error
+                    && let Err(error) = mark_menus(ctx, page, &mut zones).await
+                {
+                    tracing::warn!(%error, "the menus of an error page mark no link");
+                }
                 crate::plugin_public::pieces::fill(ctx, principal, page, &mut zones).await;
                 zones
             }
@@ -679,6 +705,41 @@ pub fn pieces<'a>(
             }
         }
     })
+}
+
+/// The ids of the placements `page` shows to `principal`, in order.
+async fn matching(
+    ctx: &AppContext,
+    principal: &Principal,
+    page: &PageContext<'_>,
+) -> Result<Vec<String>> {
+    let roles: Vec<String> = principal.roles.iter().cloned().collect();
+    let placements = stored(ctx).await?.placements.into_iter();
+    Ok(placements
+        .filter(|placed| placed.enabled && placed.conditions.matches(page, &roles))
+        .map(|placed| placed.id)
+        .collect())
+}
+
+/// Mark the link to `page`'s own address, and those above it, in the menus of `zones`: what
+/// [`resolve_piece`] leaves out of an error page's pieces, which other addresses share.
+async fn mark_menus(ctx: &AppContext, page: &PageContext<'_>, zones: &mut Value) -> Result<()> {
+    let languages = ctx.languages.settings().await?;
+    let here = languages.localized_path(page.language, &corlith_paths::encode(page.path));
+    let lists = zones.as_object_mut().into_iter().flat_map(Map::values_mut);
+    for piece in lists.filter_map(Value::as_array_mut).flatten() {
+        if piece.get("kind").and_then(Value::as_str) != Some("menu") {
+            continue;
+        }
+        let Some(links) = piece.get_mut("links") else {
+            continue;
+        };
+        let mut marked: Vec<corlith_paths::menu::ResolvedLink> =
+            serde_json::from_value(links.take()).map_err(Error::internal)?;
+        corlith_paths::menu::trail(&mut marked, &here, None);
+        *links = serde_json::to_value(marked).map_err(Error::internal)?;
+    }
+    Ok(())
 }
 
 /// A page context for `kind` at `path` (lower case, without query and without the language's

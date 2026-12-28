@@ -41,7 +41,7 @@ async fn link(h: &Harness, user: &User, address: &str) -> Option<SecretToken> {
     h.notifier.take();
     let requested = h
         .users
-        .start_address_confirmation(&authorized(), ask)
+        .start_address_confirmation(&authorized(), ask, None)
         .await
         .expect("asks");
     assert_eq!(requested.outcome, RequestOutcome::Accepted);
@@ -222,7 +222,7 @@ async fn a_link_ends_with_what_it_is_bound_to(db: Db) {
     unusable(use_link(&h, &ann, &token).await);
     let requested = h
         .users
-        .start_address_confirmation(&gate, ask)
+        .start_address_confirmation(&gate, ask, None)
         .await
         .expect("nothing to do");
     assert_eq!(requested.effect, RequestEffect::Nothing);
@@ -241,7 +241,7 @@ async fn a_request_of_an_earlier_epoch_does_nothing(db: Db) {
     h.notifier.take();
     let requested = h
         .users
-        .start_address_confirmation(&authorized(), ask)
+        .start_address_confirmation(&authorized(), ask, None)
         .await
         .expect("asks");
     assert_eq!(requested.outcome, RequestOutcome::Accepted);
@@ -259,7 +259,7 @@ async fn a_taken_address_looks_the_same_and_its_owner_is_told(db: Db) {
     h.notifier.take();
     let requested = h
         .users
-        .start_address_confirmation(&authorized(), ask)
+        .start_address_confirmation(&authorized(), ask, None)
         .await
         .expect("asks");
     let free = asked(&h, &ann, NEW).await;
@@ -275,7 +275,7 @@ async fn a_taken_address_looks_the_same_and_its_owner_is_told(db: Db) {
     assert_eq!(waiting.expect("waits").address, "BOB@example.com");
     let other = h
         .users
-        .start_address_confirmation(&authorized(), free)
+        .start_address_confirmation(&authorized(), free, None)
         .await
         .expect("asks");
     assert_eq!(requested, other);
@@ -347,7 +347,10 @@ async fn a_link_to_an_address_taken_since_takes_nothing_from_who_has_it(db: Db) 
 /// Ask for `address`: whether the request was let through.
 async fn admitted(h: &Harness, user: &User, address: &str) -> bool {
     let ask = asked(h, user, address).await;
-    let requested = h.users.start_address_confirmation(&authorized(), ask).await;
+    let requested = h
+        .users
+        .start_address_confirmation(&authorized(), ask, None)
+        .await;
     requested.expect("asks").outcome == RequestOutcome::Accepted
 }
 

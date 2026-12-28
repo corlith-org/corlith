@@ -19,7 +19,7 @@ use corlith_kernel::plugins::{
     Integrity, PluginOverview, Recoverable, Removal, RemovalConfirmation, Requirement, TrustState,
     key_fingerprint, parse_version,
 };
-use corlith_kernel::{AppContext, Input, Principal};
+use corlith_kernel::{AppContext, Input, LargeInput, Principal};
 use corlith_plugin::manifest::{Method, Route};
 use corlith_plugin::ui::{FormMethod, UiNode};
 use corlith_plugin::{
@@ -1285,7 +1285,7 @@ pub async fn save_settings(
     Path(id): Path<String>,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     admin(&principal, PLUGIN_ADMINISTER)?;
     let input: SettingsInput = input.parse()?;

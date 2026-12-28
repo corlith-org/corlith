@@ -23,7 +23,7 @@ use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::governance::{self, grant_refusal};
 use corlith_kernel::text::{self as kernel_text, TEXT_ADMINISTER, format_permission};
-use corlith_kernel::{AppContext, Input, Principal};
+use corlith_kernel::{AppContext, Input, LargeInput, Principal};
 use corlith_text::policy::{
     ELEMENT_UNIVERSE, GLOBAL_ATTRIBUTE_UNIVERSE, MAX_IMAGE_DIMENSION, SCHEME_UNIVERSE,
 };
@@ -187,7 +187,7 @@ pub async fn save(
     Path(name): Path<String>,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     admin(&principal, TEXT_ADMINISTER)?;
     let name = parse_name(&name)?;
@@ -313,7 +313,7 @@ struct Preview {
 pub async fn preview(
     State(ctx): State<AppContext>,
     principal: Principal,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Json<Value>, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let input: PreviewInput = input.parse()?;

@@ -62,8 +62,8 @@ pub use crate::backoff::Backoff;
 pub use crate::clock::{Clock, SystemClock};
 pub use crate::due::DueReport;
 pub use crate::job::{
-    DEFAULT_QUEUE, EFFECT_NAME_MAX, EffectClaim, Enqueued, Grants, Handler, Job, JobContext,
-    JobError, JobState, NewJob, Producer, ProducerMint, Quota,
+    AbandonedEffect, DEFAULT_QUEUE, EFFECT_NAME_MAX, EffectClaim, Enqueued, Grants, Handler, Job,
+    JobContext, JobError, JobState, KeyHolder, NewJob, Producer, ProducerMint, Quota,
 };
 pub use crate::metrics::{Metrics, MetricsSnapshot};
 pub use crate::pause::PausedQueue;

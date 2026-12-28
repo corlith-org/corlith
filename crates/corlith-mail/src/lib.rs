@@ -49,7 +49,7 @@ pub use crate::message::{
 #[cfg(feature = "auth")]
 pub use crate::notifier::{
     AccountFlows, AccountLinks, AccountRequest, AccountRequests, MailNotifier, RequestKind,
-    ResetOverflow, SignUpOverflow,
+    ResetOverflow, SignUpOverflow, request_stands,
 };
 pub use crate::schema::SCHEMA;
 pub use crate::settings::{MailSettings, TlsMode, TransportKind};

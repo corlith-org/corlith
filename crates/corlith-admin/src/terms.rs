@@ -13,7 +13,7 @@ use corlith_kernel::access::subtype_permission;
 use corlith_kernel::pages::{CacheMetadata, Context, PageRequest, Tag, authority_tag};
 use corlith_kernel::paths::Via;
 use corlith_kernel::terms::{self, MAX_DEPTH, PAGE_SIZE, TERM, TreeEntry};
-use corlith_kernel::{AppContext, Input, Principal};
+use corlith_kernel::{AppContext, Input, LargeInput, Principal};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -153,7 +153,7 @@ pub async fn save_tree(
     Path(name): Path<String>,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let set = set(&ctx, &name).await?;

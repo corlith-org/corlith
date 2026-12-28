@@ -31,6 +31,10 @@
     "auth-address-sign-in-title": "Sign in first",
     "auth-address-title": "Your email address",
     "auth-address-unconfirmed": "not confirmed",
+    "auth-address-updates-heading": "Update emails",
+    "auth-address-updates-since": "You asked for them on",
+    "auth-address-updates-submit": "Save",
+    "auth-address-updates-unconfirmed": "Confirm your address first.",
     "auth-address-waiting": [
       "We were asked to confirm ",
       {
@@ -90,7 +94,6 @@
     "auth-pass-title": "This page has a password",
     "auth-password": "Password",
     "auth-register-description": "We will mail a link to confirm your address; there you choose your username and password.",
-    "auth-register-updates": "Email me product updates and security updates",
     "auth-repeat-password": "Repeat the password",
     "auth-reset-submit": "Change password",
     "auth-reset-title": "Choose a new password",
@@ -111,6 +114,7 @@
     "auth-twostep-codes-title": "Two-step sign-in is on",
     "auth-twostep-description": "Your password was right. One more step to sign in.",
     "auth-twostep-title": "Two-step sign-in",
+    "auth-updates": "Email me product updates and security updates",
     "auth-username": "Username",
     "auth-verify-submit": "Confirm and set password",
     "auth-verify-title": "Choose your username and password",

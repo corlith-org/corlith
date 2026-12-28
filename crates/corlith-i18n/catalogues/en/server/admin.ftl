@@ -27,6 +27,8 @@ admin-address-throttled = You have made many requests: wait about { $minutes ->
 } before asking again.
 admin-address-confirmed = Your address is confirmed.
 admin-address-changed = Your address is changed and confirmed. You were signed out everywhere else, and your API tokens have ended.
+admin-address-updates-on = We will email you product updates and security updates.
+admin-address-updates-off = We will not email you product updates and security updates.
 admin-login-failed = These credentials do not match our records.
 admin-login-throttled-seconds = Too many attempts. Try again in { $count ->
     [one] { $count } second

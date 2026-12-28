@@ -136,9 +136,8 @@ every reason and its line number (`corlith theme check` prints them).
 
 - **Scope.** Every rule applies inside `.corlith-themed`. `html`, `body` and `:root` may start a
   selector and then mean that root (`body { background: … }` styles the page). Your rules never
-  reach the administration, nor the sign-in, sign-up and password pages: those show your
-  layout, zones, colours, fonts and logo through Corlith's own styles only, so no theme can
-  restyle or cover a password field.
+  reach the administration. They do apply on the sign-in, sign-up and password pages, so check
+  those pages: a rule for `input` or `#password` changes the field people type a password into.
 - **At-rules:** `@media`, `@supports` and `@keyframes` (names start with `theme-`). No
   `@import` (list every stylesheet in the manifest), no `@font-face` (declare fonts in
   `[[theme.fonts]]`), nothing else.
@@ -151,7 +150,8 @@ every reason and its line number (`corlith theme check` prints them).
   selectors test presentational state only: `aria-current`, `aria-expanded` and the other
   `aria-*` states, `dir`, `lang`, `role`, `hidden`, `open`, `disabled`, and Corlith's
   `data-zone`, `data-piece`, `data-kind`, `data-arrangement`. Nothing tests form values, names,
-  types or addresses.
+  types or addresses. A form field can still be reached by its id, its element name or its place
+  on the page.
 - **Properties and functions:** the common layout, box, typography, colour, background, border,
   grid, flex, transform, transition and animation properties; colour functions, `var()`,
   `calc()`, `min()`/`max()`/`clamp()`, gradients, transforms, filters, `repeat()`/`minmax()`,

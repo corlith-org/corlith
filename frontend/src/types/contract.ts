@@ -1602,11 +1602,9 @@ export interface LoginProps {
   to: string | null;
 }
 
-/** `POST /register`: the address only (the username is chosen on the link's page). */
+/** `POST /register`: the address only (the rest is chosen on the link's page). */
 export interface RegisterPayload {
   email: string;
-  /** Ask for product and security update emails. Off unless the visitor ticks the box. */
-  updates_opt_in: boolean;
   /** The page of this site to go on to after sign-in. */
   to?: string | null;
 }
@@ -1630,6 +1628,13 @@ export interface AddressPageProps {
   waiting: { address: string; expires_at: string } | null;
   /** The account has an authenticator: a code of it is asked for with the password. */
   second_step: boolean;
+  /** Whether the account wants product and security update emails, and since when if that is known. */
+  updates: { wanted: boolean; since: string | null };
+}
+
+/** `POST /account/address/updates`. */
+export interface UpdatesPayload {
+  updates_opt_in: boolean;
 }
 
 /** `POST /account/address`. */
@@ -1664,6 +1669,8 @@ export interface TokenPayload {
   username?: string;
   password: string;
   password_confirmation: string;
+  /** `POST /verify` only: ask for product and security update emails. Off unless the box is ticked. */
+  updates_opt_in?: boolean;
   /** The page of this site to go on to after sign-in. */
   to?: string | null;
 }

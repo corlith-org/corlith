@@ -285,6 +285,12 @@ pub(crate) async fn keep_draft(ctx: &AppContext, css: &str) -> Option<String> {
 /// frame, title and class are those of the page's own composition. `None` when nothing on the
 /// page has a design.
 pub fn page_styles(props: &Map<String, Value>) -> Option<Value> {
+    page_styles_of(|key| props.get(key))
+}
+
+/// [`page_styles`] of the props `prop` gives: what every page is sent with
+/// (`crate::shared`).
+pub(crate) fn page_styles_of<'a>(prop: impl Fn(&str) -> Option<&'a Value>) -> Option<Value> {
     fn styles_in(value: &Value, out: &mut Vec<CompositionStyles>) {
         match value {
             Value::Array(values) => values.iter().for_each(|value| styles_in(value, out)),
@@ -307,13 +313,15 @@ pub fn page_styles(props: &Map<String, Value>) -> Option<Value> {
     }
     let within = |key: &str| {
         let mut found = Vec::new();
-        if let Some(value) = props.get(key) {
+        if let Some(value) = prop(key) {
             styles_in(value, &mut found);
         }
         found
     };
     let own = within("display");
-    let mut all = within("layout");
+    // The zones of a page without a layout (sign-in and error pages) come with the theme.
+    let mut all = within("theme");
+    all.extend(within("layout"));
     all.extend(within("displays"));
     all.extend(own.iter().cloned());
     if all.is_empty() {

@@ -19,7 +19,7 @@ use corlith_kernel::display::Kind;
 use corlith_kernel::listings::{self, LISTED_TYPES, LISTINGS_ADMINISTER, Request, Row, Via};
 use corlith_kernel::pages::{CacheMetadata, Context, PageRequest, Tag};
 use corlith_kernel::paths::{self, LayoutPage};
-use corlith_kernel::{AppContext, Input, Principal, SITE_CONFIG};
+use corlith_kernel::{AppContext, LargeInput, Principal, SITE_CONFIG};
 use corlith_listing::{AddressParameter, Listing, VisitorInput};
 use serde_json::{Map, Value, json};
 
@@ -191,7 +191,7 @@ pub async fn create(
     principal: Principal,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     admin(&principal, LISTINGS_ADMINISTER)?;
     let listing: Listing = input.parse()?;
@@ -212,7 +212,7 @@ pub async fn update(
     Path(name): Path<String>,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     admin(&principal, LISTINGS_ADMINISTER)?;
     let name = parse_name(&name)?;
@@ -250,7 +250,7 @@ pub async fn delete(
 pub async fn preview(
     State(ctx): State<AppContext>,
     principal: Principal,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Json<Value>, HttpError> {
     admin(&principal, LISTINGS_ADMINISTER)?;
     let listing: Listing = input.parse()?;

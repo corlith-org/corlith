@@ -245,10 +245,22 @@ pub const SCHEMA: &[Migration] = &[
     LOANS,
     ADDRESSES,
     UPDATES_OPT_IN,
+    UPDATES_OPT_IN_AT,
 ];
 
-/// Whether the account asked, at sign-up, for product and security update emails.
-/// Default off. Nothing sends those messages yet.
+/// Since when the account wants update emails. `NULL`: it wants none, or said so to a version that
+/// did not store the time.
+const UPDATES_OPT_IN_AT: Migration = Migration::new(
+    PROVIDER,
+    "0008_updates_opt_in_at",
+    &[Step::AddColumn {
+        table: "users",
+        column: Column::new("updates_opt_in_at", Type::Timestamp).nullable(),
+    }],
+);
+
+/// Whether the account wants emails about updates of the product and its security. Default off.
+/// Nothing sends those messages yet.
 const UPDATES_OPT_IN: Migration = Migration::new(
     PROVIDER,
     "0006_updates_opt_in",

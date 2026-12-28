@@ -12,7 +12,7 @@ use corlith_http::session::{self, Flash, Session};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::access::Target;
 use corlith_kernel::display::{Kind, apply_offer};
-use corlith_kernel::{AppContext, EntityEdit, Input, Operation, Principal, keys};
+use corlith_kernel::{AppContext, EntityEdit, LargeInput, Operation, Principal, keys};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -505,7 +505,7 @@ pub async fn create(
     Path((kind, name)): Path<(String, String)>,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let paths = crate::content_paths::check(&ctx, &principal, &kind, &input).await?;
@@ -642,7 +642,7 @@ pub async fn update(
     Path((kind, id)): Path<(String, String)>,
     inertia: Inertia,
     session: Session,
-    input: Input,
+    input: LargeInput,
 ) -> Result<Response, HttpError> {
     let entity_type = entity_type(&ctx, &kind)?;
     let entity = load(&ctx, &principal, &entity_type, &id, Operation::Update).await?;

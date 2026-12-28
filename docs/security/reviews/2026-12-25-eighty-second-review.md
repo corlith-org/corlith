@@ -395,9 +395,9 @@ Fixed before the batch was published. What is left of BW8 is in the open items o
 - **BW8**, pauses: a full backup kept them already (only tables marked `Anew` are left out); a copy without personal data did not, and does now. `crates/corlith-cli/tests/backup.rs`: `a_sanitised_copy_has_no_personal_data`. The rest stays in docs/ROADMAP.md.
 - **Not looked at, now looked at** (addresses): an erasure leaves `user.address` in the audit log as it leaves `user.update` (admin `an_erasure_leaves_both_kinds_of_change_in_the_audit_log`); a token reads nothing at `GET /account/address` (admin `a_token_does_not_read_what_waits`, kernel `only_the_account_itself_in_a_session_does_any_of_it`).
 - **BW9**, fixed: the limit of an address counts by mailbox (`corlith_core::mailbox_key`). Test: auth `address.rs` `requests_are_limited_by_account_and_by_address`.
-- **BW10**, open: in docs/ROADMAP.md.
+- **BW10**, fixed: a request counts once, waits three hours for the mail server and brings one link that works; what is throttled or outdated ends as cancelled. Tests: `crates/corlith-mail/tests/outages.rs`.
 - **BW11**, fixed: 32 KiB of an error are read, each payload string is searched for once, and an address or payload string that the cut goes through is taken out whole. Test: `src/redact.rs` `a_long_error_costs_no_more_than_what_is_read_of_it`.
-- **BW12**, fixed without a test of its own (in docs/ROADMAP.md): a claim that the storage gave up is made again.
+- **BW12**, fixed: a claim that the storage gave up is made again. Test: `crates/corlith-jobs/src/queue_tests.rs` `a_claim_the_storage_gave_up_is_made_again`.
 - **BW13**, fixed: the id stands beside every plugin's name but one that says just the id. Tests: kernel `menu.rs` `attack_a_plugin_does_not_pass_for_another_by_any_brackets`, admin `plugin_menu.rs`.
 - **BW14**, accepted: in docs/ROADMAP.md.
 - **BW15**, fixed: `JobInfo` is never written out with its unique key. Test: admin `address.rs` `the_jobs_pages_show_no_key_of_a_request`.
