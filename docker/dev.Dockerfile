@@ -16,7 +16,7 @@
 
 FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS node
 
-FROM rust:1.100-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS workspace
+FROM rust:1.101-trixie@sha256:5acc77a1b13f4770295cabb9bec92ad15fea1f773af2e468a26af954b2fb31be AS workspace
 RUN rustup target add wasm32-wasip2 \
     && rustup component add rustfmt clippy
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
